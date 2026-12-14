@@ -896,7 +896,7 @@ function startAuto() {
   S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
   S.live.fired = new Set(S.live.anchors.filter((a) => a.idx <= S.live.follower.pos).map((a) => a.cue.id));
   S.live.lastAccept = 0; S.live.lastHeardChange = 0; S.live.lost = false;
-  S.live.pred = null; S.live.vpos = -1; S.live.qlabWait = new Set(); S.live.rate = 3; S.live.speakTotal = 0; S.live.speakAtAccept = 0;
+  S.live.pred = null; S.live.vpos = -1; S.live.qlabWait = new Map(); S.live.rate = 3; S.live.speakTotal = 0; S.live.speakAtAccept = 0;
   S.live.paused = false; $('#la-pause').classList.remove('on'); $('#la-pause').lastChild.textContent = 'Pausa l’escolta';
   S.live.nowCue = null;
   refreshCueStates(false);
@@ -1131,7 +1131,18 @@ function refreshCueStates(fire, jump = 0) {
   const sure = S.live.track === 'ok' && Date.now() - S.live.lastAccept < 7000;
   const pos = Math.max(f.pos, Math.min(S.live.vpos ?? -1, f.pos + (sure ? 22 : 4)));
   // QLab: només amb la posició confirmada (la prevista només serveix per a la pantalla)
-  if (fire) for (const a of S.live.anchors) if (a.idx <= f.pos && S.live.fired.has(a.cue.id) && S.live.qlabWait && S.live.qlabWait.has(a.cue.id)) { S.live.qlabWait.delete(a.cue.id); sendQlab(a.cue); }
+  // (si la confirmació arriba massa tard o amb un salt de text, ja no s'envia: millor no disparar que disparar tard)
+  if (fire && S.live.qlabWait && S.live.qlabWait.size) {
+    for (const a of S.live.anchors) {
+      const t = S.live.qlabWait.get(a.cue.id);
+      if (t == null || a.idx > f.pos) continue;
+      S.live.qlabWait.delete(a.cue.id);
+      if (Date.now() - t < 8000 && jump <= 60) sendQlab(a.cue);
+      else if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnAuto) toast(`QLab: ${cueLabel(a.cue)} NO enviat (confirmat massa tard). Mantén premut el sticker per enviar-lo.`, 5000);
+    }
+    // les que fa massa estona que esperen, fora
+    for (const [id, t] of S.live.qlabWait) if (Date.now() - t > 8000) S.live.qlabWait.delete(id);
+  }
   // si d'un sol cop passem més d'un cue (salt de text), no els disparem: es marquen com a saltats
   const crossing = fire ? S.live.anchors.filter((a) => a.idx <= pos && !S.live.fired.has(a.cue.id)) : [];
   // (cues simultanis —mateixa línia— sí que es disparen junts)
@@ -1180,7 +1191,7 @@ function goCue(c, predicted) {
     flashGo(c);
     if (navigator.vibrate) navigator.vibrate(120);
   }
-  if (predicted) { (S.live.qlabWait ||= new Set()).add(c.id); }
+  if (predicted) { (S.live.qlabWait ||= new Map()).set(c.id, Date.now()); }
   else sendQlab(c);
   setTimeout(() => { if (S.live.follower) refreshCueStates(false); }, 6100);
 }
