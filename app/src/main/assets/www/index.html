@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0E0F12">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<title>Regidor</title>
+<link rel="stylesheet" href="styles.css">
+<script src="lib/tesseract/tesseract.min.js" defer></script>
+<script src="lib/qrcode.js" defer></script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 4v12M6 10l6-6 6 6M4 20h16"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-unfull" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></symbol>
+  <symbol id="i-logo" viewBox="0 0 24 24"><path d="M4 4h12l4 4v12H4z"/><path d="M8 10h8M8 14h5"/></symbol>
+</svg>
+
+<!-- ============ BIBLIOTECA ============ -->
+<section id="v-lib" class="view">
+  <header class="bar">
+    <div class="brand"><svg width="26" height="26" style="stroke:var(--acc);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round"><use href="#i-logo"/></svg>Regidor</div>
+    <span class="grow"></span>
+    <button class="ib" id="btn-sync" aria-label="Sincronització"><svg><use href="#i-wifi"/></svg><span class="badge" id="sync-count" hidden></span></button>
+    <button class="ib" id="btn-settings" aria-label="Configuració"><svg><use href="#i-gear"/></svg></button>
+    <label class="btn pri"><svg><use href="#i-up"/></svg><span>Importa<span class="hide-sm"> un guió (PDF)</span></span><input type="file" id="file-pdf" accept="application/pdf,.pdf" hidden></label>
+  </header>
+  <main class="lib-main">
+    <div id="lib-list" style="display:flex;flex-direction:column;gap:14px"></div>
+    <div id="lib-empty" class="empty" hidden><b>Encara no hi ha cap guió</b>Importa el PDF de l’obra (generat o escanejat). Es desa només en aquest dispositiu.</div>
+  </main>
+</section>
+
+<!-- ============ EDICIÓ ============ -->
+<section id="v-edit" class="view" hidden>
+  <header class="bar">
+    <button class="ib" id="ed-back" aria-label="Torna a la biblioteca"><svg><use href="#i-back"/></svg></button>
+    <div class="titles"><div id="ed-title"></div><div class="sub" id="ed-sub">Mode edició</div></div>
+    <span class="grow"></span>
+    <button class="ib" id="ed-prev" aria-label="Pàgina anterior"><svg><use href="#i-back"/></svg></button>
+    <button class="pg-btn" id="ed-page" aria-label="Ves a la pàgina"></button>
+    <button class="ib" id="ed-next" aria-label="Pàgina següent"><svg><use href="#i-next"/></svg></button>
+    <span class="grow"></span>
+    <button class="ib" id="ed-undo" aria-label="Desfés"><svg><use href="#i-undo"/></svg></button>
+    <button class="btn pri" id="ed-live">Live</button>
+  </header>
+  <main class="stage" id="ed-stage"></main>
+  <footer class="ed-foot">
+    <div class="palette" id="ed-palette"></div>
+    <div class="cue-editor" id="ed-cue" hidden>
+      <div class="seg types" id="ce-types"></div>
+      <label style="width:80px">Número<input class="inp" id="ce-num" inputmode="decimal" autocomplete="off"></label>
+      <label style="flex:1;min-width:160px">Descripció<input class="inp" id="ce-desc" autocomplete="off" placeholder="p. ex. Fosc lent 5 s"></label>
+      <button class="ib" id="ce-del" aria-label="Elimina el cue" style="color:#FF8A8A"><svg><use href="#i-trash"/></svg></button>
+      <button class="ib" id="ce-ok" aria-label="Fet"><svg><use href="#i-check"/></svg></button>
+      <div class="ce-ref" id="ce-ref"></div>
+    </div>
+    <p class="hint" id="ed-hint">Arrossega un sticker fins a la línia on entra el cue, o toca un tipus i després toca la pàgina. Llisca a esquerra o dreta per canviar de pàgina.</p>
+  </footer>
+</section>
+
+<!-- ============ LIVE ============ -->
+<section id="v-live" class="view" hidden>
+  <header class="bar">
+    <span class="live-dot hide-sm">LIVE</span>
+    <div class="seg" id="lv-mode"><button data-m="manual" class="on">Manual</button><button data-m="auto">Auto<span class="hide-sm">màtic</span></button></div>
+    <button class="chip" id="lv-sync" hidden><svg width="16" height="16" style="stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round"><use href="#i-wifi"/></svg><span></span></button>
+    <button class="chip qlab-chip" id="lv-qlab" hidden><span class="dot"></span>QLab</button>
+    <span class="grow"></span>
+    <button class="pg-btn" id="lv-page"></button>
+    <span class="grow"></span>
+    <button class="ib" id="lv-filter" aria-label="Quins stickers veig"><svg><use href="#i-eye"/></svg></button>
+    <button class="btn" id="lv-hide"><svg><use href="#i-full"/></svg><span class="hide-sm">Només el guió</span></button>
+    <button class="btn" id="lv-exit" aria-label="Surt"><span class="hide-sm">Surt</span><svg class="show-sm"><use href="#i-x"/></svg></button>
+  </header>
+  <div class="banner" id="lv-banner" hidden></div>
+  <main class="stage" id="lv-stage"></main>
+  <button class="show-ui" id="lv-show" hidden aria-label="Mostra els controls"><svg><use href="#i-unfull"/></svg></button>
+  <footer class="lv-foot">
+    <div id="lv-manual">
+      <div class="next">
+        <span class="bar-c" id="lm-color"></span>
+        <div style="flex:1;min-width:0">
+          <div class="cap">Cues d’aquesta pàgina</div>
+          <div class="big" id="lm-first"></div>
+        </div>
+        <div class="cues-row" id="lm-row"></div>
+        <span class="clock" id="lv-clock">00:00</span>
+      </div>
+    </div>
+    <div id="lv-auto" hidden>
+      <div class="listen"><span class="mic" id="la-mic"></span><span id="la-state">Escoltant…</span><span class="heard" id="la-heard"></span><span class="conf"><div id="la-conf"></div></span><span id="la-pct" style="width:40px;text-align:right;font-weight:700"></span></div>
+      <div class="auto-grid" style="margin-top:8px">
+        <div class="now-card" id="la-now"><span class="k">ARA</span><span class="v" id="la-now-v">—</span><span class="d" id="la-now-d"></span></div>
+        <div class="sb-card"><span class="cap">Standby</span><div style="font-size:18px;font-weight:800" id="la-sb">—</div><div class="hint" id="la-sb-d"></div></div>
+      </div>
+    </div>
+  </footer>
+</section>
+
+<!-- ============ DIÀLEGS ============ -->
+<dialog id="dlg-settings"><div class="dlg">
+  <div class="dlg-h"><h2>Configuració</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
+  <div class="dlg-b">
+    <div class="card">
+      <span class="cap">Aquest dispositiu</span>
+      <label class="row">Nom<input class="inp" id="st-name" placeholder="Tauleta cabina"></label>
+      <div class="row">Stickers que veig en aquest dispositiu<button class="btn sm" id="st-filter">Tria</button></div>
+    </div>
+    <div class="card">
+      <span class="cap">Mode automàtic</span>
+      <label class="row">Motor de reconeixement
+        <select class="inp" id="st-engine"><option value="google">Google (cal internet)</option><option value="vosk">Vosk (sense connexió)</option></select></label>
+      <label class="row">Tolerància
+        <select class="inp" id="st-tol"><option value="baixa">Baixa (text exacte)</option><option value="mitjana">Mitjana</option><option value="alta">Alta (improvisen molt)</option></select></label>
+      <label class="row" id="st-offline-row" hidden>Prova primer sense connexió (paquet de català d’Android)<input type="checkbox" id="st-offline"></label>
+      <label class="row">Passa la pàgina sol<input type="checkbox" id="st-autoturn"></label>
+      <label class="row">Si es perd, torna a manual<input type="checkbox" id="st-fallback"></label>
+      <label class="row">Segons sense coincidència<input class="inp" type="number" min="3" max="60" id="st-lost" style="max-width:90px"></label>
+      <label class="row">Avís de standby (paraules abans)<input class="inp" type="number" min="3" max="60" id="st-standby" style="max-width:90px"></label>
+    </div>
+    <div class="card">
+      <span class="cap">Entrada d’àudio</span>
+      <label class="row">Font
+        <select class="inp" id="st-mic"><option value="">Micròfon del dispositiu</option></select></label>
+      <div class="meter"><div id="st-meter"></div></div>
+      <div style="display:flex;gap:8px"><button class="btn sm" id="st-mic-test">Prova el nivell</button><button class="btn sm" id="st-mic-refresh">Busca entrades</button></div>
+      <p class="hint">Amb Vosk pots triar l’entrada per cable (USB o jack) on hi arriben els micros d’escena. Amb Google, Android fa servir l’entrada activa del sistema: si connectes una interfície USB, normalment l’agafa sola.</p>
+    </div>
+    <div class="card">
+      <span class="cap">Model de català sense connexió (Vosk)</span>
+      <div class="row"><span id="st-model">Comprovant…</span><label class="btn sm">Carrega el model (.zip)<input type="file" id="st-model-file" accept=".zip,.gz,.tgz,application/zip,application/gzip" hidden></label></div>
+      <p class="hint">Descarrega <b>vosk-model-small-ca-0.4.zip</b> des de alphacephei.com/vosk/models i carrega’l aquí un sol cop.</p>
+      <button class="btn sm danger" id="st-model-del" hidden>Esborra el model</button>
+    </div>
+    <div class="card">
+      <span class="cap">QLab</span>
+      <label class="row">Activa la connexió amb QLab<input type="checkbox" id="ql-on"></label>
+      <div id="ql-body" style="display:flex;flex-direction:column;gap:8px">
+        <label class="row"><span id="ql-host-l">IP del Mac (pont)</span><input class="inp" id="ql-host" placeholder="192.168.1.20" inputmode="decimal"></label>
+        <label class="row"><span id="ql-port-l">Port del pont</span><input class="inp" id="ql-port" type="number" style="max-width:110px"></label>
+        <label class="row">Connexió segura (wss)<input type="checkbox" id="ql-secure"></label>
+        <label class="row">Contrasenya OSC de QLab<input class="inp" id="ql-pass" placeholder="(cap)"></label>
+        <label class="row">Dispara en mode automàtic<input type="checkbox" id="ql-auto"></label>
+        <label class="row">Dispara mantenint premut un sticker<input type="checkbox" id="ql-long"></label>
+        <span class="cap" style="margin-top:6px">Quins tipus envia i número de cue a QLab</span>
+        <div class="types-grid" id="ql-types"></div>
+        <p class="hint">{n} és el número del sticker. Ex.: amb «S{n}», el sticker SQ 7 dispara el cue S7 de QLab.</p>
+        <div class="row"><span id="ql-status">Desconnectat</span><button class="btn sm" id="ql-test">Prova</button></div>
+        <div class="log" id="ql-log"></div>
+        <p class="hint" id="ql-bridge-note">Des del navegador cal el pont instal·lat al Mac de QLab (carpeta bridge).</p>
+        <p class="hint" id="ql-native-note" hidden>L’app envia OSC per UDP directament a QLab (no cal cap pont). A QLab: Workspace Settings › Network › OSC per UDP, port 53000.</p>
+        <p class="hint">Per seguretat, cada funció cal <b>armar</b> QLab des del botó «QLab» de la pantalla Live.</p>
+      </div>
+    </div>
+    <p class="hint" style="text-align:center">Regidor v1.1 · les dades es desen només en aquest dispositiu</p>
+  </div>
+</div></dialog>
+
+<dialog id="dlg-sync"><div class="dlg">
+  <div class="dlg-h"><h2>Sincronització</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
+  <div class="dlg-b">
+    <div class="card" id="sy-start">
+      <span class="cap">Tots els dispositius a la mateixa Wi-Fi (no cal internet)</span>
+      <button class="btn pri" id="sy-host">Sóc el principal: afegeix un dispositiu</button>
+      <button class="btn" id="sy-join">Uneix-me a un principal</button>
+    </div>
+    <div class="card" id="sy-flow" hidden>
+      <span class="cap" id="sy-step"></span>
+      <div class="qr" id="sy-qr" hidden></div>
+      <video class="scan" id="sy-video" playsinline muted hidden></video>
+      <details id="sy-manual"><summary class="hint">No funciona la càmera? Fes servir el codi en text</summary>
+        <div class="code" id="sy-code"></div>
+        <textarea class="inp" id="sy-paste" rows="3" placeholder="Enganxa aquí el codi de l’altre dispositiu"></textarea>
+        <button class="btn sm" id="sy-paste-ok">Fet</button>
+      </details>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn pri" id="sy-scan">Escaneja</button>
+        <button class="btn" id="sy-cancel">Cancel·la</button>
+      </div>
+    </div>
+    <div class="card">
+      <span class="cap">Dispositius</span>
+      <div id="sy-devs"><p class="hint">Cap dispositiu connectat.</p></div>
+      <button class="btn sm danger" id="sy-leave" hidden>Surt de la sessió</button>
+    </div>
+    <p class="hint">El principal passa les pàgines i els altres el segueixen. Si a un seguidor li falta el guió, el rep automàticament. Si es talla la Wi-Fi, cada dispositiu continua sol; per tornar a connectar cal tornar a emparellar.</p>
+  </div>
+</div></dialog>
+
+<dialog id="dlg-filter"><div class="dlg">
+  <div class="dlg-h"><h2>Stickers que veig</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
+  <div class="dlg-b"><div class="filters" id="flt"></div><p class="hint">Només afecta aquest dispositiu.</p></div>
+</div></dialog>
+
+</body>
+</html>

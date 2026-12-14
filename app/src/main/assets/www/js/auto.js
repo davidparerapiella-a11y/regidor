@@ -1,0 +1,391 @@
+// Mode automàtic: escolta la funció i segueix el guió amb tolerància
+export function normWords(s) {
+  return (s || '')
+    .toLowerCase()
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/l·l/g, 'll').replace(/·/g, '')
+    .replace(/[’'`´]/g, ' ')
+    .replace(/[^a-z0-9ñç]+/g, ' ')
+    .trim().split(/\s+/).filter(Boolean);
+}
+
+const isSpeakerWord = (w) => /^[A-ZÀ-ÖØ-ÞÇ'’·\-]{2,}[.:,—–\-]*$/.test(w) && /[A-ZÀ-ÖØ-ÞÇ]{2,}/.test(w);
+
+/**
+ * Construeix la seqüència de paraules dites (sense acotacions entre parèntesis ni noms de personatge).
+ * texts: {pageNumber: lines[]}
+ */
+export function buildIndex(texts, pageCount) {
+  const tokens = []; // {w, page, line, y0, y1, x}
+  const lines = [];  // {page, y0, y1, first, last}  (first/last = índexs de token, -1 si cap)
+  let depth = 0;
+  for (let n = 1; n <= pageCount; n++) {
+    const ls = (texts[n] || []).slice().sort((a, b) => a.y0 - b.y0);
+    for (const L of ls) {
+      const li = lines.length;
+      const entry = { page: n, y0: L.y0, y1: L.y1, x1: L.x1, first: -1, last: -1, words: [] };
+      lines.push(entry);
+      const words = L.words && L.words.length ? L.words : L.t.split(/\s+/).map((t) => ({ t, x0: L.x0, x1: L.x1 }));
+      let lead = true;
+      for (const w of words) {
+        const raw = w.t;
+        const opens = (raw.match(/\(/g) || []).length;
+        const closes = (raw.match(/\)/g) || []).length;
+        const startsInside = depth > 0 || raw.startsWith('(');
+        depth = Math.max(0, depth + opens - closes);
+        if (lead && isSpeakerWord(raw)) { continue; }
+        lead = false;
+        if (startsInside) continue;
+        const x = (w.x0 + w.x1) / 2;
+        for (const piece of normWords(raw)) {
+          const ti = tokens.length;
+          tokens.push({ w: piece, page: n, line: li, x });
+          if (entry.first < 0) entry.first = ti;
+          entry.last = ti;
+          entry.words.push(ti);
+        }
+      }
+    }
+  }
+  return { tokens, lines };
+}
+
+// Índex de paraula a partir del qual "entra" un cue
+export function cueAnchor(index, cue) {
+  const { tokens, lines } = index;
+  let best = -1, bd = Infinity;
+  for (let i = 0; i < lines.length; i++) {
+    const L = lines[i];
+    if (L.page !== cue.page) continue;
+    const d = Math.abs((L.y0 + L.y1) / 2 - cue.y);
+    if (d < bd) { bd = d; best = i; }
+  }
+  if (best < 0) {
+    // pàgina sense text: primera paraula de la pàgina
+    const k = tokens.findIndex((t) => t.page >= cue.page);
+    return { idx: k < 0 ? tokens.length - 1 : Math.max(0, k - 1), line: -1 };
+  }
+  const L = lines[best];
+  if (L.first < 0) {
+    // acotació: entra quan s'acaba la rèplica anterior
+    for (let i = best - 1; i >= 0; i--) if (lines[i].last >= 0) return { idx: lines[i].last, line: best };
+    return { idx: 0, line: best };
+  }
+  if (cue.x > L.x1 - 0.01) return { idx: L.last, line: best };
+  let ti = L.first, dx = Infinity;
+  for (const k of L.words) { const d = Math.abs(tokens[k].x - cue.x); if (d < dx) { dx = d; ti = k; } }
+  return { idx: ti, line: best };
+}
+
+export function lineText(texts, page, y) {
+  const ls = texts[page] || [];
+  let best = null, bd = Infinity;
+  for (const L of ls) { const d = Math.abs((L.y0 + L.y1) / 2 - y); if (d < bd) { bd = d; best = L; } }
+  return best && bd < 0.04 ? best.t : '';
+}
+
+function lev(a, b) {
+  if (a === b) return 0;
+  const m = a.length, n = b.length;
+  if (!m || !n) return Math.max(m, n);
+  let prev = new Array(n + 1), cur = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    cur[0] = i;
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    [prev, cur] = [cur, prev];
+  }
+  return prev[n];
+}
+
+function sim(a, b) {
+  if (a === b) return a.length <= 2 ? 1 : 2;
+  if (a.length <= 2 || b.length <= 2) return -1;
+  const s = 1 - lev(a, b) / Math.max(a.length, b.length);
+  if (s >= 0.8) return 1.6;
+  if (s >= 0.6) return 0.8;
+  return -1;
+}
+
+export const TOLERANCE = {
+  baixa: { thr: 0.62, minHits: 4 },
+  mitjana: { thr: 0.46, minHits: 3 },
+  alta: { thr: 0.34, minHits: 3 },
+};
+
+export class Follower {
+  constructor(index, tolerance = 'mitjana') {
+    this.index = index;
+    this.pos = -1;
+    this.setTolerance(tolerance);
+  }
+  setTolerance(t) { this.tol = TOLERANCE[t] || TOLERANCE.mitjana; }
+  setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); }
+
+  // heard: paraules normalitzades (les últimes)
+  match(heard) {
+    const toks = this.index.tokens;
+    if (!toks.length || heard.length < 2) return null;
+    const h = heard.slice(-10);
+    const n = h.length;
+    const lo = Math.max(0, this.pos - 25);
+    const hi = Math.min(toks.length, Math.max(this.pos, 0) + 160);
+    const m = hi - lo;
+    if (m <= 0) return null;
+    let prev = new Float32Array(m + 1), cur = new Float32Array(m + 1);
+    let prevHits = new Uint8Array(m + 1), curHits = new Uint8Array(m + 1);
+    let best = 0, bestJ = -1, bestHits = 0;
+    for (let i = 1; i <= n; i++) {
+      cur[0] = 0; curHits[0] = 0;
+      for (let j = 1; j <= m; j++) {
+        const s = sim(h[i - 1], toks[lo + j - 1].w);
+        let v = prev[j - 1] + s, hv = prevHits[j - 1] + (s > 0 ? 1 : 0);
+        const up = prev[j] - 0.9;          // paraula dita que no és al guió (improvisació)
+        const left = cur[j - 1] - 0.5;     // paraula del guió que s'han saltat
+        if (up > v) { v = up; hv = prevHits[j]; }
+        if (left > v) { v = left; hv = curHits[j - 1]; }
+        if (v <= 0) { v = 0; hv = 0; }
+        cur[j] = v; curHits[j] = hv;
+        if (i >= n - 1 && v > 0) {
+          const j0 = lo + j - 1;
+          const dist = j0 - this.pos;
+          const adj = v - (dist > 0 ? 0.012 * dist : 0.08 * -dist);
+          if (adj > best) { best = adj; bestJ = j0; bestHits = hv; }
+        }
+      }
+      [prev, cur] = [cur, prev];
+      [prevHits, curHits] = [curHits, prevHits];
+    }
+    if (bestJ < 0) return null;
+    const conf = Math.max(0, Math.min(1, best / (1.8 * Math.min(n, 8))));
+    const accepted = conf >= this.tol.thr && bestHits >= this.tol.minHits && (bestJ >= this.pos - 3 || conf >= this.tol.thr + 0.2);
+    if (accepted) this.pos = bestJ;
+    return { idx: bestJ, conf, accepted, hits: bestHits };
+  }
+}
+
+// ---------------- motors de reconeixement ----------------
+export function hasWebSpeech() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition); }
+
+class WordBuffer {
+  constructor() { this.final = []; this.interim = []; }
+  pushFinal(text) { this.final.push(...normWords(text)); if (this.final.length > 40) this.final = this.final.slice(-40); this.interim = []; }
+  setInterim(text) { this.interim = normWords(text); }
+  last(n = 10) { return [...this.final, ...this.interim].slice(-n); }
+  rawTail() { return [...this.final, ...this.interim].slice(-14).join(' '); }
+}
+
+export class WebSpeechEngine {
+  constructor(onWords, onStatus) {
+    this.onWords = onWords; this.onStatus = onStatus;
+    this.buf = new WordBuffer();
+    this.active = false;
+  }
+  start() {
+    const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!R) { this.onStatus('error', 'Aquest navegador no té reconeixement de veu. Fes servir el motor sense connexió (Vosk).'); return; }
+    this.active = true;
+    const r = this.r = new R();
+    r.lang = 'ca-ES';
+    r.continuous = true;
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+    r.onresult = (e) => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        if (res.isFinal) this.buf.pushFinal(res[0].transcript);
+        else interim += ' ' + res[0].transcript;
+      }
+      this.buf.setInterim(interim);
+      this.onWords(this.buf.last(10), this.buf.rawTail());
+    };
+    r.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { this.active = false; this.onStatus('error', 'Cal permís per fer servir el micròfon.'); }
+      else if (e.error === 'network') this.onStatus('warn', 'El reconeixement de Google necessita internet. Sense connexió, fes servir Vosk.');
+      else if (e.error === 'language-not-supported') { this.active = false; this.onStatus('error', 'El català no està disponible en aquest dispositiu.'); }
+    };
+    r.onstart = () => this.onStatus('listening');
+    r.onend = () => { if (this.active) setTimeout(() => { if (this.active) { try { r.start(); } catch (er) { /* ja en marxa */ } } }, 200); else this.onStatus('stopped'); };
+    try { r.start(); } catch (er) { this.onStatus('error', er.message); }
+  }
+  stop() { this.active = false; try { this.r && this.r.stop(); } catch (e) { /* res */ } }
+}
+
+// Reconeixement de veu d'Android (només dins l'APK)
+export function hasNativeSpeech() {
+  try { return !!(window.RegidorNative && window.RegidorNative.speechAvailable()); } catch (e) { return false; }
+}
+
+export class NativeSpeechEngine {
+  constructor(onWords, onStatus, onLevel) {
+    this.onWords = onWords; this.onStatus = onStatus; this.onLevel = onLevel;
+    this.buf = new WordBuffer();
+  }
+  start(preferOffline) {
+    const msgs = {
+      perm: 'Cal donar permís de micròfon a Regidor (Ajustos d’Android › Aplicacions › Regidor › Permisos).',
+      lang: 'El reconeixement de veu d’aquest dispositiu no té el català. Instal·la’l a Ajustos › Google › Veu, o fes servir Vosk.',
+      network: 'El reconeixement d’Android necessita internet (o el paquet de català sense connexió). Sense connexió, fes servir Vosk.',
+      'offline-lang': 'No hi ha català sense connexió en aquest dispositiu: es fa servir amb connexió.',
+    };
+    window.__regidorSpeech = (type, text) => {
+      if (type === 'partial') { this.buf.setInterim(text); this.onWords(this.buf.last(10), this.buf.rawTail()); }
+      else if (type === 'final') { this.buf.pushFinal(text); this.onWords(this.buf.last(10), this.buf.rawTail()); }
+      else if (type === 'ready') this.onStatus('listening');
+      else if (type === 'level') { if (this.onLevel) this.onLevel(+text); }
+      else if (type === 'error') this.onStatus('error', msgs[text] || text);
+      else if (type === 'warn') this.onStatus('warn', msgs[text] || text);
+    };
+    window.RegidorNative.speechStart('ca-ES', !!preferOffline);
+  }
+  stop() {
+    try { window.RegidorNative.speechStop(); } catch (e) { /* res */ }
+    window.__regidorSpeech = null;
+    this.onStatus('stopped');
+  }
+}
+
+export const VOSK_MODEL_PATH = 'models/vosk-ca.tar.gz';
+
+export class VoskEngine {
+  constructor(onWords, onStatus, onLevel) {
+    this.onWords = onWords; this.onStatus = onStatus; this.onLevel = onLevel;
+    this.buf = new WordBuffer();
+  }
+  async start(deviceId) {
+    try {
+      this.onStatus('loading', 'Carregant el model de veu…');
+      if (!window.Vosk) await loadScript('lib/vosk.js');
+      if (!VoskEngine.model) VoskEngine.model = await window.Vosk.createModel(await modelUrl());
+      const model = VoskEngine.model;
+      const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 };
+      if (deviceId) audio.deviceId = { exact: deviceId };
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
+      this.ctx = new AudioContext();
+      const rec = this.rec = new model.KaldiRecognizer(this.ctx.sampleRate);
+      rec.on('result', (m) => { if (m.result && m.result.text) { this.buf.pushFinal(m.result.text); this.onWords(this.buf.last(10), this.buf.rawTail()); } });
+      rec.on('partialresult', (m) => { const p = m.result && m.result.partial; if (p) { this.buf.setInterim(p); this.onWords(this.buf.last(10), this.buf.rawTail()); } });
+      const src = this.ctx.createMediaStreamSource(this.stream);
+      const node = this.node = this.ctx.createScriptProcessor(4096, 1, 1);
+      node.onaudioprocess = (ev) => {
+        try { rec.acceptWaveform(ev.inputBuffer); } catch (er) { /* res */ }
+        if (this.onLevel) {
+          const d = ev.inputBuffer.getChannelData(0); let s = 0;
+          for (let i = 0; i < d.length; i += 8) s += d[i] * d[i];
+          this.onLevel(Math.min(1, Math.sqrt(s / (d.length / 8)) * 4));
+        }
+      };
+      src.connect(node); node.connect(this.ctx.destination);
+      this.onStatus('listening');
+    } catch (e) {
+      this.onStatus('error', 'No s’ha pogut iniciar Vosk: ' + (e && e.message ? e.message : e));
+    }
+  }
+  stop() {
+    try { this.node && this.node.disconnect(); } catch (e) { /* res */ }
+    try { this.rec && this.rec.remove(); } catch (e) { /* res */ }
+    try { this.stream && this.stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* res */ }
+    try { this.ctx && this.ctx.close(); } catch (e) { /* res */ }
+    this.onStatus('stopped');
+  }
+}
+
+export function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error('No s’ha pogut carregar ' + src));
+    document.head.append(s);
+  });
+}
+
+// ---- model Vosk desat a la memòria cau del navegador ----
+const MODEL_CACHE = 'regidor-models';
+export function modelAbsUrl() { return new URL(VOSK_MODEL_PATH, document.baseURI).href; }
+
+export async function hasModel() {
+  try { const c = await caches.open(MODEL_CACHE); return !!(await c.match(modelAbsUrl())); } catch (e) { return false; }
+}
+
+async function modelUrl() {
+  // si el service worker està actiu, el serveix des de la memòria cau amb una URL fixa
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) return modelAbsUrl();
+  const c = await caches.open(MODEL_CACHE);
+  const r = await c.match(modelAbsUrl());
+  if (!r) throw new Error('Falta el model de català');
+  return URL.createObjectURL(await r.blob());
+}
+
+export async function deleteModel() { const c = await caches.open(MODEL_CACHE); await c.delete(modelAbsUrl()); }
+
+// Importa el model des d'un .zip (tal com el descarrega alphacephei.com) o un .tar.gz
+export async function importModel(file, onProgress) {
+  const { unzipSync, gzipSync } = await import('../lib/fflate.mjs');
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let tgz;
+  if (/\.zip$/i.test(file.name) || (buf[0] === 0x50 && buf[1] === 0x4b)) {
+    onProgress && onProgress('Descomprimint…');
+    await new Promise((r) => setTimeout(r, 30));
+    const files = unzipSync(buf);
+    const names = Object.keys(files).filter((n) => !n.endsWith('/'));
+    if (!names.some((n) => /(^|\/)am\/final\.mdl$/.test(n))) throw new Error('El zip no sembla un model de Vosk (falta am/final.mdl).');
+    // ens assegurem que hi ha una sola carpeta arrel
+    const roots = new Set(names.map((n) => n.split('/')[0]));
+    const prefix = roots.size === 1 && names.every((n) => n.includes('/')) ? '' : 'model/';
+    onProgress && onProgress('Preparant el model…');
+    await new Promise((r) => setTimeout(r, 30));
+    const tar = buildTar(names.map((n) => ({ name: prefix + n, data: files[n] })));
+    tgz = gzipSync(tar, { level: 1 });
+  } else {
+    tgz = buf;
+  }
+  const c = await caches.open(MODEL_CACHE);
+  await c.put(modelAbsUrl(), new Response(new Blob([tgz], { type: 'application/gzip' }), { headers: { 'Content-Type': 'application/gzip' } }));
+  return tgz.length;
+}
+
+function buildTar(entries) {
+  const enc = new TextEncoder();
+  const chunks = [];
+  let total = 0;
+  const pushHeader = (name, size, type) => {
+    const h = new Uint8Array(512);
+    let nm = enc.encode(name), prefix = new Uint8Array(0);
+    if (nm.length > 100) {
+      let cut = -1;
+      for (let i = 0; i < name.length; i++) {
+        if (name[i] === '/' && i <= 155 && enc.encode(name.slice(i + 1)).length <= 100) { cut = i; break; }
+      }
+      if (cut > 0) { prefix = enc.encode(name.slice(0, cut)); nm = enc.encode(name.slice(cut + 1)); }
+    }
+    h.set(nm.slice(0, 100), 0);
+    const oct = (v, len) => enc.encode(v.toString(8).padStart(len - 1, '0') + '\0');
+    h.set(oct(type === '5' ? 0o755 : 0o644, 8), 100);
+    h.set(oct(0, 8), 108); h.set(oct(0, 8), 116);
+    h.set(oct(size, 12), 124);
+    h.set(oct(Math.floor(Date.now() / 1000), 12), 136);
+    h.set(enc.encode('        '), 148);
+    h[156] = type.charCodeAt(0);
+    h.set(enc.encode('ustar\0'), 257); h.set(enc.encode('00'), 263);
+    h.set(prefix.slice(0, 155), 345);
+    let sum = 0; for (let i = 0; i < 512; i++) sum += h[i];
+    h.set(enc.encode(sum.toString(8).padStart(6, '0') + '\0 '), 148);
+    chunks.push(h); total += 512;
+  };
+  const dirs = new Set();
+  for (const e of entries) {
+    const parts = e.name.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const d = parts.slice(0, i).join('/') + '/';
+      if (!dirs.has(d)) { dirs.add(d); pushHeader(d, 0, '5'); }
+    }
+    pushHeader(e.name, e.data.length, '0');
+    chunks.push(e.data); total += e.data.length;
+    const pad = (512 - (e.data.length % 512)) % 512;
+    if (pad) { chunks.push(new Uint8Array(pad)); total += pad; }
+  }
+  chunks.push(new Uint8Array(1024)); total += 1024;
+  const out = new Uint8Array(total);
+  let o = 0; for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
+}

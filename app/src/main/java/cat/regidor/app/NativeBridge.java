@@ -1,0 +1,283 @@
+package cat.regidor.app;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.util.Base64;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Funcions natives que l'app web crida com a window.RegidorNative */
+public class NativeBridge implements RecognitionListener {
+
+    final MainActivity act;
+    final WebView web;
+    final Handler ui = new Handler(Looper.getMainLooper());
+    final ExecutorService io = Executors.newSingleThreadExecutor();
+    DatagramSocket udp;
+    Thread udpReader;
+    WifiManager.MulticastLock mlock;
+
+    NativeBridge(MainActivity a, WebView w) {
+        act = a;
+        web = w;
+        try {
+            WifiManager wm = (WifiManager) a.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) { mlock = wm.createMulticastLock("regidor"); mlock.setReferenceCounted(false); mlock.acquire(); }
+        } catch (Exception e) { /* res */ }
+    }
+
+    void js(final String code) {
+        ui.post(() -> { try { web.evaluateJavascript(code, null); } catch (Exception e) { /* res */ } });
+    }
+
+    @JavascriptInterface
+    public String info() {
+        return "{\"platform\":\"android\",\"sdk\":" + Build.VERSION.SDK_INT + ",\"app\":\"1.1.0\"}";
+    }
+
+    @JavascriptInterface
+    public void toast(String msg) { act.toast(msg); }
+
+    @JavascriptInterface
+    public String pendingIncoming() {
+        return act.incomingUri != null ? act.incomingName : "";
+    }
+
+    @JavascriptInterface
+    public void clearIncoming() { act.incomingUri = null; }
+
+    // ---------------- OSC / UDP directe a QLab ----------------
+    @JavascriptInterface
+    public void oscSend(final String host, final int port, final String b64) {
+        io.execute(() -> {
+            try {
+                ensureUdp();
+                byte[] data = Base64.decode(b64, Base64.NO_WRAP);
+                udp.send(new DatagramPacket(data, data.length, InetAddress.getByName(host), port));
+            } catch (Exception e) {
+                js("window.__regidorOscError && window.__regidorOscError(" + JSONObject.quote(String.valueOf(e.getMessage())) + ")");
+            }
+        });
+    }
+
+    synchronized void ensureUdp() throws Exception {
+        if (udp != null && !udp.isClosed()) return;
+        udp = new DatagramSocket();
+        udpReader = new Thread(() -> {
+            byte[] buf = new byte[65536];
+            while (udp != null && !udp.isClosed()) {
+                try {
+                    DatagramPacket p = new DatagramPacket(buf, buf.length);
+                    udp.receive(p);
+                    String b64 = Base64.encodeToString(buf, 0, p.getLength(), Base64.NO_WRAP);
+                    js("window.__regidorOsc && window.__regidorOsc('" + b64 + "')");
+                } catch (Exception e) {
+                    if (udp == null || udp.isClosed()) break;
+                }
+            }
+        }, "regidor-udp");
+        udpReader.setDaemon(true);
+        udpReader.start();
+    }
+
+    // ---------------- desar fitxers a Baixades ----------------
+    @JavascriptInterface
+    public void saveFile(final String name, final String text) {
+        io.execute(() -> {
+            try {
+                byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+                String where;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    cv.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+                    cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    Uri u = act.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    try (OutputStream os = act.getContentResolver().openOutputStream(u)) { os.write(bytes); }
+                    where = "Baixades/" + name;
+                } else {
+                    File dir = act.getExternalFilesDir(null);
+                    File f = new File(dir, name);
+                    try (FileOutputStream os = new FileOutputStream(f)) { os.write(bytes); }
+                    where = f.getAbsolutePath();
+                }
+                act.toast("Desat a " + where);
+            } catch (Exception e) {
+                act.toast("No s'ha pogut desar: " + e.getMessage());
+            }
+        });
+    }
+
+    // ---------------- reconeixement de veu d'Android ----------------
+    SpeechRecognizer sr;
+    boolean listening;
+    String lang = "ca-ES";
+    boolean preferOffline;
+    long lastLevel;
+    final int[] muted = {AudioManager.STREAM_MUSIC, AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_SYSTEM};
+
+    @JavascriptInterface
+    public boolean speechAvailable() {
+        return SpeechRecognizer.isRecognitionAvailable(act);
+    }
+
+    @JavascriptInterface
+    public void speechStart(final String language, final boolean offline) {
+        ui.post(() -> {
+            lang = language == null || language.isEmpty() ? "ca-ES" : language;
+            preferOffline = offline;
+            listening = true;
+            mute(true);
+            if (sr == null) {
+                sr = SpeechRecognizer.createSpeechRecognizer(act);
+                sr.setRecognitionListener(this);
+            }
+            listen();
+        });
+    }
+
+    @JavascriptInterface
+    public void speechStop() {
+        ui.post(() -> {
+            listening = false;
+            if (sr != null) { try { sr.cancel(); sr.destroy(); } catch (Exception e) { /* res */ } sr = null; }
+            mute(false);
+            emit("stopped", "");
+        });
+    }
+
+    void listen() {
+        if (!listening || sr == null) return;
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang);
+        i.putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", new String[]{lang});
+        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, act.getPackageName());
+        i.putExtra("android.speech.extra.SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS", 4000);
+        i.putExtra("android.speech.extra.SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS", 4000);
+        i.putExtra("android.speech.extra.SPEECH_INPUT_MINIMUM_LENGTH_MILLIS", 15000);
+        if (preferOffline) i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        try { sr.startListening(i); } catch (Exception e) { restart(500); }
+    }
+
+    void restart(long delay) {
+        if (!listening) return;
+        ui.postDelayed(this::listen, delay);
+    }
+
+    void mute(boolean on) {
+        // el reconeixedor fa "bip" cada cop que es reinicia: el silenciem mentre escolta
+        try {
+            AudioManager am = (AudioManager) act.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            for (int s : muted) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 23) am.adjustStreamVolume(s, on ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE, 0);
+                    else am.setStreamMute(s, on);
+                } catch (Exception e) { /* mode no molestar, etc. */ }
+            }
+        } catch (Exception e) { /* res */ }
+    }
+
+    void emit(String type, String text) {
+        js("window.__regidorSpeech && window.__regidorSpeech(" + JSONObject.quote(type) + "," + JSONObject.quote(text) + ")");
+    }
+
+    static String first(Bundle b) {
+        if (b == null) return "";
+        ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        return r != null && !r.isEmpty() && r.get(0) != null ? r.get(0) : "";
+    }
+
+    @Override public void onReadyForSpeech(Bundle params) { emit("ready", ""); }
+    @Override public void onBeginningOfSpeech() { }
+    @Override public void onBufferReceived(byte[] buffer) { }
+    @Override public void onEndOfSpeech() { }
+    @Override public void onEvent(int eventType, Bundle params) { }
+
+    @Override
+    public void onRmsChanged(float rmsdB) {
+        long now = System.currentTimeMillis();
+        if (now - lastLevel > 150) { lastLevel = now; emit("level", String.valueOf(Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f)))); }
+    }
+
+    @Override
+    public void onPartialResults(Bundle partialResults) {
+        String t = first(partialResults);
+        if (!t.isEmpty()) emit("partial", t);
+    }
+
+    @Override
+    public void onResults(Bundle results) {
+        String t = first(results);
+        if (!t.isEmpty()) emit("final", t);
+        restart(30);
+    }
+
+    @Override
+    public void onError(int error) {
+        switch (error) {
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                listening = false; mute(false); emit("error", "perm"); return;
+            case SpeechRecognizer.ERROR_NETWORK:
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+            case SpeechRecognizer.ERROR_SERVER:
+                emit("warn", "network"); restart(1200); return;
+            case 12: // ERROR_LANGUAGE_NOT_SUPPORTED
+            case 13: // ERROR_LANGUAGE_UNAVAILABLE
+                if (preferOffline) { preferOffline = false; emit("warn", "offline-lang"); restart(300); }
+                else { listening = false; mute(false); emit("error", "lang"); }
+                return;
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                try { sr.cancel(); } catch (Exception e) { /* res */ }
+                restart(400); return;
+            case SpeechRecognizer.ERROR_CLIENT:
+                // a vegades el reconeixedor queda penjat: el recreem
+                try { sr.destroy(); } catch (Exception e) { /* res */ }
+                sr = SpeechRecognizer.createSpeechRecognizer(act);
+                sr.setRecognitionListener(this);
+                restart(400); return;
+            default: // sense coincidència, silenci...
+                restart(60);
+        }
+    }
+
+    void shutdown() {
+        listening = false;
+        try { if (sr != null) sr.destroy(); } catch (Exception e) { /* res */ }
+        mute(false);
+        try { if (udp != null) udp.close(); } catch (Exception e) { /* res */ }
+        udp = null;
+        try { if (mlock != null) mlock.release(); } catch (Exception e) { /* res */ }
+        io.shutdownNow();
+    }
+}

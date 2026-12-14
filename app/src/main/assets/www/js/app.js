@@ -1,0 +1,1195 @@
+// Regidor — guió de teatre en directe
+import * as db from './db.js';
+import { openDoc, closeDoc, loadFromBytes, renderPage, extractText, pageSize } from './pdfdoc.js';
+import { ocrCanvas } from './ocr.js';
+import { Sheet, CUE_TYPES, TYPE_KEYS, cueLabel } from './sheet.js';
+import { Book } from './book.js';
+import { buildIndex, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, hasNativeSpeech, hasModel, importModel, deleteModel } from './auto.js';
+import { SyncHub, qrSvg, QrScanner } from './sync.js';
+import { QLab, QLAB_DEFAULTS, isNative } from './qlab.js';
+
+const $ = (s) => document.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') e.className = v; else if (k === 'style') e.style.cssText = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+};
+const DPR = () => Math.min(window.devicePixelRatio || 1, 2.5);
+
+// ---------------- estat ----------------
+const S = {
+  view: 'lib',
+  works: [],
+  work: null,
+  doc: null,
+  texts: {},
+  page: 1,
+  sizes: {},
+  prefs: {},
+  edit: { selected: null, armed: null, undo: [] },
+  live: { mode: 'manual', hidden: false, start: 0, follower: null, index: null, anchors: [], fired: new Set(), states: new Map(), qlabArmed: false, lastAccept: 0, lastHeardChange: 0, lastRaw: '', following: true, nowCue: null, nowAt: 0 },
+  ocr: { running: null },
+  remote: null,
+  pendingTexts: {},
+};
+
+const PREF_DEFAULTS = {
+  deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, autoFallback: true, lostSecs: 8, standbyWords: 12,
+  micId: '', preferOffline: false, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
+};
+
+const hub = new SyncHub();
+const qlab = new QLab();
+let book = null;
+let editSheet = null;
+let engine = null;
+
+// ---------------- utilitats ----------------
+let toastTimer;
+function toast(msg, ms = 2600) {
+  let t = $('.toast');
+  if (!t) { t = el('div', { class: 'toast' }); document.body.append(t); }
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+async function sha(bytes) {
+  const h = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(h)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function savePrefs() { db.setPref('prefs', S.prefs); }
+
+let saveTimer;
+function saveWork(w = S.work, { broadcast = true } = {}) {
+  if (!w) return;
+  w.updatedAt = Date.now();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => db.put('works', w.id, w), 250);
+  if (broadcast && hub.connectedCount) hub.broadcast({ type: 'cues', hash: w.hash, cues: w.cues, at: w.updatedAt });
+}
+
+function show(view) {
+  for (const v of ['lib', 'edit', 'live']) $('#v-' + v).hidden = v !== view;
+  S.view = view;
+}
+
+// ---------------- biblioteca ----------------
+async function loadWorks() {
+  S.works = (await db.all('works')).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  renderLib();
+}
+
+function workStatus(w) {
+  if (w.kind === 'scan' && (w.textPages || 0) < w.pages) return { cls: 'wait', txt: `OCR ${Math.round(100 * (w.textPages || 0) / w.pages)} %` };
+  return { cls: 'ok', txt: 'Automàtic a punt' };
+}
+
+function renderLib() {
+  const list = $('#lib-list');
+  list.replaceChildren();
+  $('#lib-empty').hidden = S.works.length > 0;
+  for (const w of S.works) {
+    const st = workStatus(w);
+    const thumb = el('canvas', { width: 192, height: 272 });
+    const prog = el('div', { class: 'prog', hidden: st.cls !== 'wait' }, el('div', { style: `width:${Math.round(100 * (w.textPages || 0) / w.pages)}%` }));
+    const card = el('article', { class: 'work', 'data-id': w.id },
+      thumb,
+      el('div', { class: 'info' },
+        el('h3', {}, w.title),
+        el('div', { class: 'tags' },
+          el('span', { class: 'tag ' + (w.kind === 'scan' ? 'scan' : 'text') }, w.kind === 'scan' ? 'Escanejat · OCR' : 'PDF amb text'),
+          el('span', { class: 'tag ' + st.cls }, st.txt)),
+        el('div', { class: 'meta' }, `${w.pages} pàgines · ${w.cues.length} cues` + (w.lastPage > 1 ? ` · última pàg. ${w.lastPage}` : '')),
+        prog,
+        el('div', { class: 'acts' },
+          el('button', { class: 'btn', onclick: () => openWork(w.id, 'edit') }, 'Edita'),
+          el('button', { class: 'btn pri', onclick: () => openWork(w.id, 'live') }, 'Live'),
+          el('button', { class: 'ib', 'aria-label': 'Més opcions', onclick: () => workMenu(w) }, svgUse('i-more')))));
+    list.append(card);
+    drawThumb(w, thumb);
+  }
+}
+
+function svgUse(id) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const u = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  u.setAttribute('href', '#' + id); s.append(u); return s;
+}
+
+async function drawThumb(w, canvas) {
+  try {
+    const doc = await openDoc(w.id, () => getPdfBytes(w.id));
+    const src = await renderPage(doc, w.id, 1, 200);
+    canvas.height = Math.round(canvas.width * src.height / src.width);
+    canvas.getContext('2d').drawImage(src, 0, 0, canvas.width, canvas.height);
+  } catch (e) { /* miniatura no disponible */ }
+}
+
+async function getPdfBytes(id) {
+  const blob = await db.get('pdfs', id);
+  if (!blob) throw new Error('Falta el PDF');
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function workMenu(w) {
+  const act = prompt(`«${w.title}»\n\nEscriu el número de l’opció:\n1 · Canvia el nom\n2 · Exporta els stickers (còpia)\n3 · Importa stickers d’una còpia\n4 · Esborra l’obra`, '');
+  if (act === '1') {
+    const t = prompt('Nom de l’obra', w.title);
+    if (t && t.trim()) { w.title = t.trim(); await db.put('works', w.id, w); loadWorks(); }
+  } else if (act === '2') {
+    const json = JSON.stringify({ app: 'regidor', v: 1, title: w.title, hash: w.hash, pages: w.pages, cues: w.cues }, null, 1);
+    const fname = `${w.title.replace(/[^\w\- ]+/g, '')}_stickers.json`;
+    if (window.RegidorNative) { window.RegidorNative.saveFile(fname, json); return; }
+    const a = el('a', { href: URL.createObjectURL(new Blob([json], { type: 'application/json' })), download: fname });
+    document.body.append(a); a.click(); a.remove();
+  } else if (act === '3') {
+    const inp = el('input', { type: 'file', accept: '.json,application/json' });
+    inp.onchange = async () => {
+      try {
+        const data = JSON.parse(await inp.files[0].text());
+        if (!Array.isArray(data.cues)) throw new Error();
+        if (data.hash && data.hash !== w.hash && !confirm('Aquesta còpia és d’un PDF diferent. La importo igualment?')) return;
+        w.cues = data.cues; await db.put('works', w.id, w); loadWorks(); toast(`${w.cues.length} stickers importats`);
+      } catch (e) { toast('El fitxer no és una còpia vàlida'); }
+    };
+    inp.click();
+  } else if (act === '4') {
+    if (!confirm(`Esborrar «${w.title}» i tots els seus stickers d’aquest dispositiu? No es pot desfer.`)) return;
+    await closeDoc(w.id);
+    await db.del('works', w.id); await db.del('pdfs', w.id); await db.delPrefix('texts', w.id + ':');
+    loadWorks();
+  }
+}
+
+// ---------------- importació ----------------
+async function importPdf(file, meta = null) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const hash = await sha(bytes);
+  const existing = S.works.find((w) => w.hash === hash);
+  if (existing) { if (!meta) toast('Aquest guió ja és a la biblioteca'); return existing; }
+  let doc;
+  try { doc = await loadFromBytes(bytes); } catch (e) { toast('No es pot llegir aquest PDF'); return null; }
+  const pages = doc.numPages;
+  const size = await pageSize(doc, 1);
+  const id = 'w' + uid();
+  const w = {
+    id, hash, title: meta ? meta.title : file.name.replace(/\.pdf$/i, ''), pages, aspect: size.h / size.w,
+    kind: 'text', textPages: 0, cues: meta && meta.cues ? meta.cues : [], lastPage: 1, createdAt: Date.now(), updatedAt: Date.now(),
+  };
+  await db.put('pdfs', id, new Blob([bytes], { type: 'application/pdf' }));
+  // text incrustat
+  let chars = 0;
+  const probe = Math.min(pages, 5);
+  const texts = {};
+  for (let n = 1; n <= probe; n++) { texts[n] = await extractText(doc, n); chars += texts[n].reduce((s, l) => s + l.t.length, 0); }
+  if (chars < 40 * probe) {
+    w.kind = 'scan';
+  } else {
+    for (let n = probe + 1; n <= pages; n++) texts[n] = await extractText(doc, n);
+    for (let n = 1; n <= pages; n++) await db.put('texts', `${id}:${n}`, texts[n]);
+    w.textPages = pages;
+  }
+  doc.destroy();
+  await db.put('works', id, w);
+  await loadWorks();
+  if (w.kind === 'scan' && !(meta && meta.textsFollow)) runOcr();
+  return w;
+}
+
+// OCR en segon pla, pàgina a pàgina (es pot reprendre)
+async function runOcr() {
+  if (S.ocr.running) return;
+  S.ocr.running = true;
+  try {
+    for (;;) {
+      const w = (await db.all('works')).find((x) => x.kind === 'scan' && (x.textPages || 0) < x.pages);
+      if (!w) break;
+      const doc = await openDoc(w.id, () => getPdfBytes(w.id));
+      const done = await db.getPrefix('texts', w.id + ':');
+      for (let n = 1; n <= w.pages; n++) {
+        if (done[`${w.id}:${n}`]) continue;
+        while (S.view === 'live') await sleep(1500); // no molestem durant la funció
+        const fresh = await db.get('works', w.id);
+        if (!fresh) break;
+        const src = await renderPage(doc, w.id, n, 1700);
+        const lines = await ocrCanvas(src);
+        await db.put('texts', `${w.id}:${n}`, lines);
+        fresh.textPages = Object.keys(await db.getPrefix('texts', w.id + ':')).length;
+        await db.put('works', w.id, fresh);
+        const inList = S.works.find((x) => x.id === w.id);
+        if (inList) inList.textPages = fresh.textPages;
+        if (S.work && S.work.id === w.id) { S.work.textPages = fresh.textPages; S.texts[n] = lines; }
+        if (S.view === 'lib') updateLibProgress(w.id, fresh);
+      }
+      const fin = await db.get('works', w.id);
+      if (fin && fin.textPages < fin.pages) { fin.textPages = fin.pages; await db.put('works', w.id, fin); }
+      if (S.view === 'lib') loadWorks();
+    }
+  } catch (e) {
+    console.error(e);
+    toast('L’OCR s’ha aturat: ' + (e.message || e));
+  } finally { S.ocr.running = false; }
+}
+
+function updateLibProgress(id, w) {
+  const card = document.querySelector(`.work[data-id="${id}"]`);
+  if (!card) return;
+  const st = workStatus(w);
+  const tag = card.querySelectorAll('.tag')[1];
+  tag.className = 'tag ' + st.cls; tag.textContent = st.txt;
+  const p = card.querySelector('.prog');
+  p.hidden = st.cls !== 'wait';
+  p.firstChild.style.width = Math.round(100 * w.textPages / w.pages) + '%';
+}
+
+// ---------------- obrir una obra ----------------
+async function openWork(id, mode, page) {
+  const w = await db.get('works', id);
+  if (!w) return;
+  S.work = w;
+  S.doc = await openDoc(w.id, () => getPdfBytes(w.id));
+  S.texts = {};
+  const all = await db.getPrefix('texts', w.id + ':');
+  for (const [k, v] of Object.entries(all)) S.texts[+k.split(':')[1]] = v;
+  S.page = Math.min(w.pages, Math.max(1, page || w.lastPage || 1));
+  S.sizes = {};
+  if (mode === 'edit') enterEdit(); else enterLive();
+}
+
+function setPage(n) {
+  S.page = n;
+  if (S.work) { S.work.lastPage = n; clearTimeout(S._lp); S._lp = setTimeout(() => db.put('works', S.work.id, S.work), 600); }
+}
+
+function cuesOn(n) { return S.work.cues.filter((c) => c.page === n).sort((a, b) => a.y - b.y); }
+
+// Mida de la pàgina dins un contenidor
+function fit(stage, n) {
+  const r = stage.getBoundingClientRect();
+  const pad = S.view === 'live' && S.live.hidden ? 0 : 12;
+  const aspect = S.work.aspect || 1.414;
+  let W = r.width - pad * 2, H = W * aspect;
+  if (H > r.height - pad * 2) { H = r.height - pad * 2; W = H / aspect; }
+  return { W: Math.floor(W), H: Math.floor(H) };
+}
+
+// Pinta la pàgina n en una full; síncron si ja està renderitzada
+const ready = new Map(); // `${id}:${n}:${px}` -> canvas
+function pxFor(W) { return Math.max(200, Math.round((W * DPR()) / 50) * 50); }
+function paintSheet(sheet, n, decorate) {
+  const w = S.work;
+  const px = pxFor(sheet.W);
+  const key = `${w.id}:${n}:${px}`;
+  sheet.page = n;
+  const finish = (src) => { if (sheet.page !== n) return; sheet.draw(src, n); decorate && decorate(sheet, n); };
+  if (ready.has(key)) { finish(ready.get(key)); return Promise.resolve(); }
+  sheet.blank(n); decorate && decorate(sheet, n);
+  return renderPage(S.doc, w.id, n, px).then((src) => { ready.set(key, src); if (ready.size > 16) ready.delete(ready.keys().next().value); finish(src); }).catch(() => {});
+}
+function preload(n, W) {
+  const px = pxFor(W);
+  for (const k of [n + 1, n - 1, n + 2]) {
+    if (k < 1 || k > S.work.pages) continue;
+    const key = `${S.work.id}:${k}:${px}`;
+    if (!ready.has(key)) renderPage(S.doc, S.work.id, k, px).then((src) => ready.set(key, src)).catch(() => {});
+  }
+}
+
+// ---------------- EDICIÓ ----------------
+function enterEdit() {
+  show('edit');
+  $('#ed-title').textContent = S.work.title;
+  S.edit.selected = null; S.edit.armed = null; S.edit.undo = [];
+  if (!editSheet) {
+    editSheet = new Sheet('edit');
+    $('#ed-stage').append(editSheet.el);
+    bindEditPointer();
+    new ResizeObserver(() => { if (S.view === 'edit') layoutEdit(); }).observe($('#ed-stage'));
+  }
+  buildPalette();
+  layoutEdit();
+  closeCueEditor();
+}
+
+function layoutEdit() {
+  const { W, H } = fit($('#ed-stage'), S.page);
+  editSheet.setSize(W, H);
+  editSheet.el.style.left = `calc(50% - ${W / 2}px)`;
+  editSheet.el.style.top = `calc(50% - ${H / 2}px)`;
+  drawEdit();
+}
+
+function drawEdit() {
+  $('#ed-page').textContent = `Pàg. ${S.page} / ${S.work.pages}`;
+  $('#ed-prev').disabled = S.page <= 1; $('#ed-next').disabled = S.page >= S.work.pages;
+  paintSheet(editSheet, S.page, decorateEdit);
+  preload(S.page, editSheet.W);
+}
+function decorateEdit(sheet, n) {
+  sheet.renderCues(cuesOn(n), { selectedId: S.edit.selected });
+}
+
+function editGo(n) {
+  if (n < 1 || n > S.work.pages) return;
+  setPage(n); closeCueEditor(); drawEdit();
+}
+
+function buildPalette() {
+  const pal = $('#ed-palette');
+  pal.replaceChildren();
+  for (const k of TYPE_KEYS) {
+    const t = CUE_TYPES[k];
+    const b = el('button', { 'data-type': k, 'aria-label': t.name },
+      el('span', { class: 'pv', style: `background:${t.color}` }, el('i', {}, 'GO'), k), t.short);
+    pal.append(b);
+  }
+  pal.onpointerdown = (e) => {
+    const b = e.target.closest('button[data-type]');
+    if (!b) return;
+    const type = b.dataset.type;
+    const start = { x: e.clientX, y: e.clientY };
+    let ghost = null;
+    const move = (ev) => {
+      if (!ghost && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 8) {
+        ghost = el('div', { class: 'stk ghost-stk', style: `--c:${CUE_TYPES[type].color};--r:-3deg` }, el('span', { class: 'go' }, 'GO'), el('span', {}, `${type} ${nextNum(type)}`));
+        document.body.append(ghost);
+      }
+      if (ghost) { ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px'; }
+    };
+    const up = (ev) => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      if (ghost) {
+        ghost.remove();
+        const r = editSheet.el.getBoundingClientRect();
+        if (ev.type === 'pointerup' && ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) {
+          addCue(type, (ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height);
+        }
+      } else {
+        S.edit.armed = S.edit.armed === type ? null : type;
+        pal.querySelectorAll('button').forEach((x) => x.classList.toggle('armed', x.dataset.type === S.edit.armed));
+        $('#ed-hint').textContent = S.edit.armed ? `Toca la pàgina on vols posar el sticker ${type}.` : 'Arrossega un sticker fins a la línia on entra el cue, o toca un tipus i després toca la pàgina.';
+      }
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  };
+}
+
+function nextNum(type) {
+  let max = 0;
+  for (const c of S.work.cues) if (c.type === type) { const v = parseFloat(c.num); if (!isNaN(v)) max = Math.max(max, Math.floor(v)); }
+  return String(max + 1);
+}
+
+function pushUndo() {
+  S.edit.undo.push(JSON.stringify(S.work.cues));
+  if (S.edit.undo.length > 60) S.edit.undo.shift();
+}
+
+function addCue(type, x, y) {
+  pushUndo();
+  const c = { id: uid(), type, num: nextNum(type), desc: '', page: S.page, x: Math.min(0.92, Math.max(0, x)), y: Math.min(0.98, Math.max(0.02, y)), rot: Math.round((Math.random() * 6 - 3) * 10) / 10 };
+  S.work.cues.push(c);
+  saveWork();
+  S.edit.armed = null;
+  $('#ed-palette').querySelectorAll('button').forEach((x) => x.classList.remove('armed'));
+  openCueEditor(c.id);
+}
+
+function bindEditPointer() {
+  const sh = editSheet.el;
+  let st = null;
+  sh.addEventListener('pointerdown', (e) => {
+    const r = sh.getBoundingClientRect();
+    const stk = e.target.closest('.stk');
+    st = { x: e.clientX, y: e.clientY, r, stk, moved: false, id: e.pointerId };
+    if (stk) {
+      const c = S.work.cues.find((q) => q.id === stk.dataset.id);
+      st.cue = c; st.ox = c.x; st.oy = c.y;
+    }
+    sh.setPointerCapture(e.pointerId);
+  });
+  sh.addEventListener('pointermove', (e) => {
+    if (!st || e.pointerId !== st.id) return;
+    const dx = e.clientX - st.x, dy = e.clientY - st.y;
+    if (!st.moved && Math.hypot(dx, dy) > 8) {
+      st.moved = true;
+      if (st.cue) { pushUndo(); if (S.edit.selected !== st.cue.id) openCueEditor(st.cue.id); }
+    }
+    if (st.moved && st.cue) {
+      st.cue.x = Math.min(0.92, Math.max(0, st.ox + dx / st.r.width));
+      st.cue.y = Math.min(0.98, Math.max(0.02, st.oy + dy / st.r.height));
+      const d = sh.querySelector(`.stk[data-id="${st.cue.id}"]`);
+      if (d) { d.style.left = st.cue.x * editSheet.W + 'px'; d.style.top = st.cue.y * editSheet.H + 'px'; }
+    }
+  });
+  const end = (e) => {
+    if (!st || e.pointerId !== st.id) return;
+    const s = st; st = null;
+    if (s.cue) {
+      if (s.moved) { saveWork(); updateRef(); decorateEdit(editSheet, S.page); } else openCueEditor(s.cue.id);
+      return;
+    }
+    const dx = e.clientX - s.x, dy = e.clientY - s.y;
+    if (s.moved && Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) { editGo(S.page + (dx < 0 ? 1 : -1)); return; }
+    if (!s.moved) {
+      if (S.edit.armed) addCue(S.edit.armed, (e.clientX - s.r.left) / s.r.width, (e.clientY - s.r.top) / s.r.height);
+      else if (S.edit.selected) closeCueEditor();
+    }
+  };
+  sh.addEventListener('pointerup', end);
+  sh.addEventListener('pointercancel', end);
+}
+
+function openCueEditor(id) {
+  S.edit.selected = id;
+  const c = S.work.cues.find((q) => q.id === id);
+  if (!c) return closeCueEditor();
+  $('#ed-cue').hidden = false; $('#ed-hint').hidden = true;
+  const seg = $('#ce-types');
+  seg.replaceChildren(...TYPE_KEYS.map((k) => {
+    const b = el('button', { 'data-t': k, class: k === c.type ? 'on' : '' }, k);
+    if (k === c.type) b.style.background = CUE_TYPES[k].color;
+    b.onclick = () => { pushUndo(); c.type = k; saveWork(); openCueEditor(id); };
+    return b;
+  }));
+  $('#ce-num').value = c.num; $('#ce-desc').value = c.desc || '';
+  updateRef();
+  decorateEdit(editSheet, S.page);
+}
+function updateRef() {
+  const c = S.work.cues.find((q) => q.id === S.edit.selected);
+  if (!c) return;
+  const t = lineText(S.texts, c.page, c.y);
+  const ref = $('#ce-ref');
+  ref.replaceChildren();
+  if (t) ref.append('Entra a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'));
+  else ref.append(S.work.kind === 'scan' && S.work.textPages < S.work.pages ? 'El text d’aquesta pàgina encara s’està llegint (OCR).' : 'No hi ha text en aquesta posició: el mode automàtic farà servir la línia més propera.');
+}
+function closeCueEditor() {
+  S.edit.selected = null;
+  $('#ed-cue').hidden = true; $('#ed-hint').hidden = false;
+  if (editSheet && S.work) decorateEdit(editSheet, S.page);
+}
+
+function bindEditUi() {
+  $('#ed-back').onclick = () => { show('lib'); loadWorks(); };
+  $('#ed-prev').onclick = () => editGo(S.page - 1);
+  $('#ed-next').onclick = () => editGo(S.page + 1);
+  $('#ed-page').onclick = () => { const n = parseInt(prompt(`Ves a la pàgina (1–${S.work.pages})`, S.page), 10); if (n) editGo(n); };
+  $('#ed-undo').onclick = () => {
+    const prev = S.edit.undo.pop();
+    if (!prev) { toast('No hi ha res a desfer'); return; }
+    S.work.cues = JSON.parse(prev); saveWork(); closeCueEditor();
+  };
+  $('#ed-live').onclick = () => enterLive();
+  let numTimer;
+  $('#ce-num').oninput = (e) => {
+    const c = S.work.cues.find((q) => q.id === S.edit.selected); if (!c) return;
+    if (!numTimer) pushUndo();
+    c.num = e.target.value.trim(); saveWork(); decorateEdit(editSheet, S.page);
+    clearTimeout(numTimer); numTimer = setTimeout(() => { numTimer = null; }, 1500);
+  };
+  $('#ce-desc').oninput = (e) => { const c = S.work.cues.find((q) => q.id === S.edit.selected); if (!c) return; c.desc = e.target.value; saveWork(); };
+  $('#ce-del').onclick = () => { pushUndo(); S.work.cues = S.work.cues.filter((q) => q.id !== S.edit.selected); saveWork(); closeCueEditor(); };
+  $('#ce-ok').onclick = () => closeCueEditor();
+}
+
+// ---------------- LIVE ----------------
+let clockTimer, wakeLock;
+function enterLive() {
+  show('live');
+  S.live.start = Date.now();
+  S.live.following = true;
+  S.live.states = new Map();
+  if (!book) {
+    book = new Book($('#lv-stage'), {
+      count: () => S.work.pages,
+      current: () => S.page,
+      paint: (sheet, n) => paintSheet(sheet, n, decorateLive),
+      afterTurn: (n, how) => onLivePage(n, how),
+      onTap: () => false,
+      onLongPress: (target) => longPressSticker(target),
+    });
+    new ResizeObserver(() => { if (S.view === 'live') layoutLive(); }).observe($('#lv-stage'));
+  }
+  setMode('manual', true);
+  layoutLive();
+  updateLiveHeader();
+  clearInterval(clockTimer);
+  clockTimer = setInterval(tickClock, 1000); tickClock();
+  requestWake();
+  broadcastState();
+}
+
+function layoutLive() {
+  const { W, H } = fit($('#lv-stage'), S.page);
+  book.layout(W, H);
+  book.showPage(S.page);
+  preload(S.page, W);
+  updateLiveFooter();
+}
+
+function decorateLive(sheet, n) {
+  sheet.renderCues(cuesOn(n), { visible: new Set(S.prefs.visible), states: S.live.states });
+  if (S.live.mode === 'auto' && S.live.follower && S.live.follower.pos >= 0) {
+    const tk = S.live.index.tokens[S.live.follower.pos];
+    const L = tk && S.live.index.lines[tk.line];
+    if (L && L.page === n) sheet.setHighlight(L.y0, L.y1); else sheet.setHighlight(null);
+  } else sheet.setHighlight(null);
+}
+
+function onLivePage(n, how) {
+  setPage(n);
+  updateLiveHeader();
+  updateLiveFooter();
+  preload(n, book.W);
+  if (how === 'tap' || how === 'drag' || how === 'key') {
+    // l'usuari mana: el seguiment automàtic es recol·loca a l'inici de la pàgina
+    if (S.live.follower) {
+      const first = S.live.index.tokens.findIndex((t) => t.page >= n);
+      S.live.follower.setPos(first < 0 ? S.live.index.tokens.length - 1 : first - 1);
+      S.live.lastAccept = Date.now();
+      refreshCueStates(false);
+    }
+    if (hub.role === 'follower' && S.remote && S.remote.page !== n) { S.live.following = false; updateBanner(); }
+  }
+  broadcastState();
+}
+
+async function liveGo(n, how = 'jump') {
+  if (n < 1 || n > S.work.pages || n === S.page) return;
+  if (Math.abs(n - S.page) === 1) await book.turn(n > S.page ? 1 : -1, how);
+  else { await book.showPage(n); onLivePage(n, how); }
+}
+
+function updateLiveHeader() {
+  $('#lv-page').textContent = `Pàg. ${S.page} / ${S.work.pages}`;
+  const sc = $('#lv-sync');
+  sc.hidden = false;
+  sc.querySelector('span').textContent = hub.role === 'off' ? '' : hub.role === 'principal' ? `${hub.connectedCount}` : (S.live.following ? 'Seguint' : 'Lliure');
+  sc.style.color = hub.role === 'off' ? 'var(--mu)' : hub.connectedCount ? 'var(--okt)' : 'var(--bad)';
+  const qc = $('#lv-qlab');
+  qc.hidden = !S.prefs.qlab.enabled;
+  qc.classList.toggle('armed', S.live.qlabArmed);
+  qc.querySelector('.dot').style.background = qlab.status === 'connected' ? 'var(--ok)' : 'var(--bad)';
+  qc.lastChild.textContent = S.live.qlabArmed ? 'QLab ARMAT' : 'QLab';
+}
+
+function updateLiveFooter() {
+  if (S.view !== 'live') return;
+  const cs = cuesOn(S.page).filter((c) => S.prefs.visible.includes(c.type));
+  const first = cs[0];
+  $('#lm-color').style.background = first ? CUE_TYPES[first.type].color : '#2A2E36';
+  const f = $('#lm-first');
+  f.replaceChildren(first ? `GO ${cueLabel(first)} ` : 'Cap cue en aquesta pàgina');
+  if (first && first.desc) f.append(el('small', {}, first.desc));
+  $('#lm-row').replaceChildren(...cs.slice(1, 8).map((c) => el('span', { style: `background:${CUE_TYPES[c.type].color}` }, cueLabel(c))));
+}
+
+function tickClock() {
+  const s = Math.floor((Date.now() - S.live.start) / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  $('#lv-clock').textContent = (h ? h + ':' + String(m).padStart(2, '0') : String(m).padStart(2, '0')) + ':' + String(x).padStart(2, '0');
+  if (S.live.mode === 'auto') checkLost();
+}
+
+// Pantalla sempre encesa mentre l'app és oberta (cap bloqueig ni apagada)
+async function requestWake() {
+  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+  if (wakeLock && !wakeLock.released) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; if (document.visibilityState === 'visible') setTimeout(requestWake, 1000); });
+  } catch (e) { setTimeout(requestWake, 5000); }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') requestWake(); });
+['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (!wakeLock) requestWake(); }, { passive: true }));
+setInterval(() => { if (!wakeLock) requestWake(); }, 15000);
+
+function exitLive() {
+  setMode('manual', true);
+  setHidden(false);
+  clearInterval(clockTimer);
+  S.live.qlabArmed = false;
+  show('lib'); loadWorks();
+}
+
+function setHidden(on) {
+  S.live.hidden = on;
+  $('#v-live').classList.toggle('hide-ui', on);
+  $('#lv-show').hidden = !on;
+  try {
+    if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  } catch (e) { /* res */ }
+  requestAnimationFrame(() => layoutLive());
+}
+
+function longPressSticker(target) {
+  const d = target && target.closest && target.closest('.stk');
+  if (!d) return false;
+  const c = S.work.cues.find((q) => q.id === d.dataset.id);
+  if (!c) return false;
+  if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnLongPress) {
+    const r = qlab.fire(c);
+    if (r) { flashGo(c); toast(`→ QLab ${r}`); } else if (r === null) toast(`${cueLabel(c)} no s’envia a QLab (tipus desactivat)`); else toast('QLab no està connectat');
+  } else toast(`${cueLabel(c)}${c.desc ? ' · ' + c.desc : ''}`);
+  return true;
+}
+
+function flashGo(c) {
+  const f = el('div', { class: 'go-flash', style: `background:${CUE_TYPES[c.type].color}` }, 'GO ' + cueLabel(c));
+  document.body.append(f);
+  setTimeout(() => f.remove(), 1700);
+}
+
+// ---- mode automàtic ----
+function setMode(m, silent) {
+  if (m === S.live.mode && !silent) return;
+  if (engine) { engine.stop(); engine = null; }
+  S.live.mode = m;
+  document.querySelectorAll('#lv-mode button').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
+  $('#lv-manual').hidden = m !== 'manual';
+  $('#lv-auto').hidden = m !== 'auto';
+  if (m === 'auto') startAuto();
+  else { S.live.follower = null; S.live.states = new Map(); if (book && S.work && S.view === 'live') paintSheet(book.top, S.page, decorateLive); }
+}
+
+function startAuto() {
+  const w = S.work;
+  if ((w.textPages || 0) < w.pages) toast(`El text encara s’està llegint (${w.textPages || 0}/${w.pages} pàg.). El seguiment funcionarà a les pàgines ja llegides.`, 4000);
+  S.live.index = buildIndex(S.texts, w.pages);
+  if (S.live.index.tokens.length < 10) { toast('No hi ha prou text per seguir el guió automàticament.'); setMode('manual'); return; }
+  S.live.follower = new Follower(S.live.index, S.prefs.tolerance);
+  const first = S.live.index.tokens.findIndex((t) => t.page >= S.page);
+  S.live.follower.setPos(first - 1);
+  S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
+  S.live.fired = new Set(S.live.anchors.filter((a) => a.idx <= S.live.follower.pos).map((a) => a.cue.id));
+  S.live.lastAccept = Date.now(); S.live.lastHeardChange = 0; S.live.lost = false;
+  S.live.nowCue = null;
+  refreshCueStates(false);
+  setListen('loading', 'Iniciant…');
+  const onWords = (words, raw) => onHeard(words, raw);
+  const onStatus = (st, msg) => {
+    if (st === 'error') { setListen('lost', msg); toast(msg, 4500); }
+    else if (st === 'warn') { setListen('lost', msg); }
+    else if (st === 'listening') setListen('on', 'Escoltant');
+    else if (st === 'loading') setListen('loading', msg);
+  };
+  if (S.prefs.engine === 'vosk') {
+    hasModel().then((ok) => {
+      if (!ok) { toast('Falta el model de català de Vosk. Carrega’l a Configuració.', 4500); setListen('lost', 'Falta el model'); return; }
+      engine = new VoskEngine(onWords, onStatus, null);
+      engine.start(S.prefs.micId);
+    });
+  } else if (hasNativeSpeech()) {
+    engine = new NativeSpeechEngine(onWords, onStatus, null);
+    engine.start(S.prefs.preferOffline);
+  } else {
+    engine = new WebSpeechEngine(onWords, onStatus);
+    engine.start();
+  }
+}
+
+function setListen(state, text) {
+  const mic = $('#la-mic');
+  mic.className = 'mic' + (state === 'on' ? ' on' : state === 'lost' ? ' lost' : '');
+  $('#la-state').textContent = text || '';
+}
+
+let lastMatch = 0, pendingWords = null;
+function onHeard(words, raw) {
+  if (raw !== S.live.lastRaw) { S.live.lastRaw = raw; S.live.lastHeardChange = Date.now(); }
+  $('#la-heard').textContent = raw;
+  pendingWords = words;
+  const now = Date.now();
+  if (now - lastMatch < 180) { clearTimeout(onHeard.t); onHeard.t = setTimeout(() => onHeard(pendingWords, S.live.lastRaw), 200); return; }
+  lastMatch = now;
+  const f = S.live.follower;
+  if (!f) return;
+  const res = f.match(words);
+  if (!res) return;
+  $('#la-conf').style.width = Math.round(res.conf * 100) + '%';
+  $('#la-pct').textContent = Math.round(res.conf * 100) + '%';
+  if (res.accepted) {
+    S.live.lastAccept = now;
+    if (S.live.lost) { S.live.lost = false; setListen('on', 'Escoltant'); }
+    onPos(f.pos);
+  }
+}
+
+function onPos(pos) {
+  const tk = S.live.index.tokens[pos];
+  if (!tk) return;
+  if (tk.page !== S.page && S.prefs.autoTurn && !book.busy) {
+    liveGo(tk.page, 'auto');
+  } else {
+    const L = S.live.index.lines[tk.line];
+    if (L && L.page === S.page) book.top.setHighlight(L.y0, L.y1);
+  }
+  refreshCueStates(true);
+}
+
+function refreshCueStates(fire) {
+  const f = S.live.follower;
+  if (!f) return;
+  const pos = f.pos;
+  const states = new Map();
+  let standby = null, after = null;
+  for (const a of S.live.anchors) {
+    if (a.idx <= pos) {
+      if (!S.live.fired.has(a.cue.id)) {
+        S.live.fired.add(a.cue.id);
+        if (fire) goCue(a.cue);
+      }
+      states.set(a.cue.id, 'done');
+    } else {
+      if (S.live.fired.has(a.cue.id) && a.idx > pos + 3) S.live.fired.delete(a.cue.id);
+      if (!standby) { standby = a; if (a.idx - pos <= S.prefs.standbyWords) states.set(a.cue.id, 'standby'); } else if (!after) after = a;
+    }
+  }
+  if (S.live.nowCue && Date.now() - S.live.nowAt < 6000) states.set(S.live.nowCue.id, 'now');
+  S.live.states = states;
+  // a pantalla
+  for (const d of book.top.layer.querySelectorAll('.stk')) {
+    d.classList.remove('done', 'standby', 'now');
+    const s = states.get(d.dataset.id); if (s) d.classList.add(s);
+  }
+  const sb = $('#la-sb'), sbd = $('#la-sb-d');
+  if (standby) {
+    const left = standby.idx - pos;
+    sb.replaceChildren(el('span', { style: `color:${CUE_TYPES[standby.cue.type].color}` }, cueLabel(standby.cue)));
+    sbd.textContent = (left <= S.prefs.standbyWords ? `en ${left} paraules` : `pàg. ${standby.cue.page}`) + (standby.cue.desc ? ' · ' + standby.cue.desc : '') + (after ? ` · després ${cueLabel(after.cue)}` : '');
+  } else { sb.textContent = '—'; sbd.textContent = ''; }
+  const nc = $('#la-now');
+  const active = S.live.nowCue && Date.now() - S.live.nowAt < 6000;
+  nc.classList.toggle('go', !!active);
+  nc.style.background = active ? CUE_TYPES[S.live.nowCue.type].color : '';
+  $('#la-now-v').textContent = active ? 'GO ' + cueLabel(S.live.nowCue) : '—';
+  $('#la-now-d').textContent = active ? (S.live.nowCue.desc || '') : '';
+}
+
+function goCue(c) {
+  if (!S.prefs.visible.includes(c.type)) return;
+  S.live.nowCue = c; S.live.nowAt = Date.now();
+  flashGo(c);
+  if (navigator.vibrate) navigator.vibrate(120);
+  if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnAuto) {
+    const r = qlab.fire(c);
+    if (r) toast(`→ QLab ${r}`, 1500);
+  }
+  setTimeout(() => { if (S.live.follower) refreshCueStates(false); }, 6100);
+}
+
+function checkLost() {
+  if (!S.live.follower || !engine) return;
+  const now = Date.now();
+  const speaking = now - S.live.lastHeardChange < 2500;
+  if (speaking && now - S.live.lastAccept > S.prefs.lostSecs * 1000 && !S.live.lost) {
+    S.live.lost = true;
+    setListen('lost', 'Perdut: no trobo on som');
+    if (S.prefs.autoFallback) { toast('El seguiment s’ha perdut: tornem a manual.', 4000); setMode('manual'); if (navigator.vibrate) navigator.vibrate([100, 80, 100]); }
+  }
+}
+
+function bindLiveUi() {
+  $('#lv-mode').onclick = (e) => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); };
+  $('#lv-hide').onclick = () => setHidden(true);
+  $('#lv-show').onclick = () => setHidden(false);
+  $('#lv-exit').onclick = () => exitLive();
+  $('#lv-page').onclick = () => { const n = parseInt(prompt(`Ves a la pàgina (1–${S.work.pages})`, S.page), 10); if (n) liveGo(n, 'tap'); };
+  $('#lv-filter').onclick = () => openFilter();
+  $('#lv-sync').onclick = () => {
+    if (hub.role === 'follower' && !S.live.following) { S.live.following = true; updateBanner(); if (S.remote && S.remote.hash === S.work.hash) liveGo(S.remote.page, 'sync'); updateLiveHeader(); }
+    else openSync();
+  };
+  $('#lv-qlab').onclick = () => {
+    if (!S.live.qlabArmed) {
+      if (qlab.status !== 'connected') { toast(isNative() ? 'Configura la IP del Mac de QLab a Configuració.' : 'QLab no està connectat. Revisa el pont a Configuració.'); return; }
+      if (!confirm('Armar QLab?\nEl Regidor enviarà els cues a QLab (en mode automàtic i/o mantenint premut un sticker).')) return;
+    }
+    S.live.qlabArmed = !S.live.qlabArmed; updateLiveHeader();
+  };
+  window.addEventListener('keydown', (e) => {
+    if (S.view !== 'live' || e.target.closest('input,textarea,select') || document.querySelector('dialog[open]')) return;
+    if (['ArrowRight', 'PageDown', 'ArrowDown', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); book.turn(1, 'key'); }
+    if (['ArrowLeft', 'PageUp', 'ArrowUp', 'Backspace'].includes(e.key)) { e.preventDefault(); book.turn(-1, 'key'); }
+  });
+}
+
+function openFilter() {
+  const box = $('#flt');
+  const render = () => box.replaceChildren(...TYPE_KEYS.map((k) => {
+    const on = S.prefs.visible.includes(k);
+    const b = el('button', { class: on ? 'on' : '', style: on ? `background:${CUE_TYPES[k].color}` : '' }, `${k} · ${CUE_TYPES[k].name}`);
+    b.onclick = () => {
+      S.prefs.visible = on ? S.prefs.visible.filter((x) => x !== k) : [...S.prefs.visible, k];
+      savePrefs(); render();
+      if (S.view === 'live') { paintSheet(book.top, S.page, decorateLive); updateLiveFooter(); }
+    };
+    return b;
+  }));
+  render();
+  $('#dlg-filter').showModal();
+}
+
+// ---------------- SINCRONITZACIÓ ----------------
+let scanner = null, syncFlow = null;
+function openSync() { renderDevices(); $('#dlg-sync').showModal(); }
+
+function resetFlow() {
+  if (scanner) { scanner.stop(); scanner = null; }
+  syncFlow = null;
+  $('#sy-flow').hidden = true; $('#sy-start').hidden = false;
+  $('#sy-qr').hidden = true; $('#sy-video').hidden = true; $('#sy-paste').value = '';
+}
+
+async function hostFlow() {
+  hub.name = S.prefs.deviceName || 'Principal';
+  $('#sy-start').hidden = true; $('#sy-flow').hidden = false;
+  $('#sy-step').textContent = 'Preparant la invitació…';
+  try {
+    const code = await hub.createInvite();
+    syncFlow = { role: 'host', code };
+    $('#sy-step').textContent = '1. A l’altre dispositiu: «Uneix-me» i escaneja aquest codi. 2. Després toca «Escaneja» aquí per llegir la seva resposta.';
+    $('#sy-qr').innerHTML = qrSvg(code); $('#sy-qr').hidden = false;
+    $('#sy-code').textContent = code;
+    $('#sy-scan').textContent = 'Escaneja la resposta';
+  } catch (e) { toast('Error: ' + e.message); resetFlow(); }
+}
+
+function joinFlow() {
+  hub.name = S.prefs.deviceName || 'Seguidor';
+  $('#sy-start').hidden = true; $('#sy-flow').hidden = false;
+  syncFlow = { role: 'join' };
+  $('#sy-step').textContent = 'Escaneja el codi que mostra el principal.';
+  $('#sy-code').textContent = '';
+  $('#sy-scan').textContent = 'Escaneja el codi';
+  startScan();
+}
+
+async function handleCode(code) {
+  try {
+    if (syncFlow && syncFlow.role === 'host') {
+      await hub.acceptAnswer(code);
+      toast('Dispositiu afegit. Connectant…');
+      resetFlow(); renderDevices();
+    } else {
+      const ans = await hub.answerInvite(code);
+      $('#sy-step').textContent = 'Ara el principal ha d’escanejar aquest codi (botó «Escaneja la resposta»).';
+      $('#sy-qr').innerHTML = qrSvg(ans); $('#sy-qr').hidden = false;
+      $('#sy-code').textContent = ans;
+      $('#sy-scan').hidden = true;
+      syncFlow = { role: 'answered' };
+    }
+  } catch (e) { toast(e.message || String(e), 4000); }
+}
+
+async function startScan() {
+  if (scanner) scanner.stop();
+  const v = $('#sy-video');
+  v.hidden = false; $('#sy-qr').hidden = true;
+  scanner = new QrScanner(v, (code) => { v.hidden = true; scanner = null; handleCode(code); });
+  try { await scanner.start(); } catch (e) { v.hidden = true; toast('No es pot obrir la càmera. Fes servir el codi en text.'); $('#sy-manual').open = true; }
+}
+
+function renderDevices() {
+  const box = $('#sy-devs');
+  const peers = [...hub.peers.values()];
+  $('#sy-leave').hidden = hub.role === 'off';
+  if (!peers.length) { box.replaceChildren(el('p', { class: 'hint' }, hub.role === 'off' ? 'Cap dispositiu connectat.' : 'Esperant dispositius…')); }
+  else {
+    const label = { open: 'Connectat', waiting: 'Esperant resposta', connecting: 'Connectant…', closed: 'Desconnectat', lost: 'Connexió perduda', error: 'Error' };
+    box.replaceChildren(...peers.map((p) => el('div', { class: 'dev' },
+      el('span', { class: 'dot', style: `background:${p.state === 'open' ? 'var(--ok)' : p.state === 'waiting' || p.state === 'connecting' ? 'var(--acc)' : 'var(--bad)'}` }),
+      el('div', { class: 'n' }, el('div', {}, (p.isPrincipal ? 'Principal · ' : '') + (p.name || 'Dispositiu')), el('div', {}, (label[p.state] || p.state) + (p.page ? ` · pàg. ${p.page}` : '') + (p.following === false ? ' · navegant lliure' : ''))),
+      hub.role === 'principal' ? el('button', { class: 'btn sm', onclick: () => hub.removePeer(p.id) }, 'Treu') : null)));
+  }
+  const n = hub.connectedCount;
+  const b = $('#sync-count'); b.hidden = !n; b.textContent = n;
+  if (S.view === 'live') updateLiveHeader();
+}
+
+function broadcastState() {
+  if (hub.role === 'off' || !S.work) return;
+  hub.broadcast({ type: 'state', hash: S.work.hash, title: S.work.title, page: S.page, following: S.live.following, live: S.view === 'live' });
+}
+
+function updateBanner() {
+  const b = $('#lv-banner');
+  if (hub.role !== 'follower' || !S.remote || S.view !== 'live') { b.hidden = true; return; }
+  if (S.remote.hash !== S.work.hash) {
+    b.hidden = false;
+    b.replaceChildren(`El principal és a «${S.remote.title}», pàg. ${S.remote.page}.`, el('button', { class: 'btn sm', onclick: () => followRemote() }, 'Obre-ho'));
+  } else if (!S.live.following) {
+    b.hidden = false;
+    b.replaceChildren(`Navegant lliure. El principal és a la pàg. ${S.remote.page}.`, el('button', { class: 'btn sm', onclick: () => { S.live.following = true; liveGo(S.remote.page, 'sync'); updateBanner(); updateLiveHeader(); broadcastState(); } }, 'Torna a seguir'));
+  } else b.hidden = true;
+}
+
+async function followRemote() {
+  const w = S.works.find((x) => x.hash === S.remote.hash);
+  if (!w) { toast('Rebent el guió del principal…'); hub.broadcast({ type: 'need', hash: S.remote.hash }); return; }
+  await openWork(w.id, 'live', S.remote.page);
+}
+
+hub.addEventListener('peers', renderDevices);
+hub.addEventListener('open', (e) => {
+  const peer = e.detail;
+  hub.send(peer, { type: 'hello', name: hub.name });
+  broadcastState();
+  toast(`Connectat amb ${peer.name || 'el dispositiu'}`);
+  if ($('#dlg-sync').open && syncFlow && syncFlow.role === 'answered') resetFlow();
+});
+hub.addEventListener('message', async (e) => {
+  const { peer, msg } = e.detail;
+  if (msg.type === 'state' && hub.role === 'follower' && peer.isPrincipal) {
+    S.remote = { hash: msg.hash, page: msg.page, title: msg.title };
+    const have = S.works.find((w) => w.hash === msg.hash) || (await db.all('works')).find((w) => w.hash === msg.hash);
+    if (!have && !S._asked) { S._asked = msg.hash; hub.send(peer, { type: 'need', hash: msg.hash }); toast('Rebent el guió del principal…'); }
+    if (S.view === 'live' && S.work && S.work.hash === msg.hash && S.live.following && msg.page !== S.page) liveGo(msg.page, 'sync');
+    updateBanner();
+  }
+  if (msg.type === 'need' && hub.role === 'principal') sendWorkTo(peer, msg.hash);
+  if (msg.type === 'cues') applyRemoteCues(msg);
+  if (msg.type === 'texts') {
+    const w = (await db.all('works')).find((x) => x.hash === msg.hash);
+    if (!w) { (S.pendingTexts[msg.hash] ||= []).push(msg); return; }
+    for (const [n, lines] of Object.entries(msg.texts)) await db.put('texts', `${w.id}:${n}`, lines);
+    w.textPages = Object.keys(await db.getPrefix('texts', w.id + ':')).length;
+    w.textsFromPeer = true;
+    await db.put('works', w.id, w);
+    if (S.work && S.work.id === w.id) { Object.assign(S.texts, msg.texts); S.work.textPages = w.textPages; }
+    if (S.view === 'lib') loadWorks();
+  }
+});
+hub.addEventListener('file', async (e) => {
+  const { meta, blob } = e.detail;
+  const w = await importPdf(new File([blob], (meta.title || 'guio') + '.pdf', { type: 'application/pdf' }), { title: meta.title, cues: meta.cues, textsFollow: true });
+  S._asked = null;
+  if (w) {
+    for (const m of S.pendingTexts[w.hash] || []) hub.dispatchEvent(new CustomEvent('message', { detail: { peer: e.detail.peer, msg: m } }));
+    delete S.pendingTexts[w.hash];
+    setTimeout(runOcr, 20000);
+  }
+  if (w) { toast(`Guió rebut: ${w.title}`); if (S.remote && S.remote.hash === w.hash && S.view !== 'edit') openWork(w.id, 'live', S.remote.page); }
+});
+
+async function sendWorkTo(peer, hash) {
+  const w = (await db.all('works')).find((x) => x.hash === hash);
+  if (!w) return;
+  const bytes = await getPdfBytes(w.id);
+  await hub.sendFile(peer, { hash: w.hash, title: w.title, cues: w.cues }, bytes);
+  const all = await db.getPrefix('texts', w.id + ':');
+  let batch = {}, count = 0;
+  for (const [k, v] of Object.entries(all)) {
+    batch[k.split(':')[1]] = v; count++;
+    if (count % 8 === 0) { hub.send(peer, { type: 'texts', hash, texts: batch }); batch = {}; }
+  }
+  if (Object.keys(batch).length) hub.send(peer, { type: 'texts', hash, texts: batch });
+}
+
+async function applyRemoteCues(msg) {
+  const w = S.work && S.work.hash === msg.hash ? S.work : (await db.all('works')).find((x) => x.hash === msg.hash);
+  if (!w) return;
+  if (w.updatedAt && msg.at && w.updatedAt > msg.at) return;
+  w.cues = msg.cues; w.updatedAt = msg.at || Date.now();
+  await db.put('works', w.id, w);
+  if (S.work && S.work.id === w.id) {
+    S.work = w;
+    if (S.view === 'edit') { if (!w.cues.find((c) => c.id === S.edit.selected)) closeCueEditor(); else decorateEdit(editSheet, S.page); }
+    if (S.view === 'live') {
+      if (S.live.follower) S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
+      paintSheet(book.top, S.page, decorateLive); updateLiveFooter();
+    }
+  }
+}
+
+function bindSyncUi() {
+  $('#btn-sync').onclick = () => openSync();
+  $('#sy-host').onclick = () => hostFlow();
+  $('#sy-join').onclick = () => joinFlow();
+  $('#sy-scan').onclick = () => startScan();
+  $('#sy-cancel').onclick = () => { if (syncFlow && syncFlow.role === 'host') { for (const p of hub.peers.values()) if (p.state === 'waiting') hub.removePeer(p.id); } resetFlow(); $('#sy-scan').hidden = false; };
+  $('#sy-paste-ok').onclick = () => { const c = $('#sy-paste').value.trim(); if (c) handleCode(c); };
+  $('#sy-leave').onclick = () => { if (confirm('Sortir de la sessió de sincronització?')) { hub.leave(); S.remote = null; resetFlow(); updateBanner(); } };
+  $('#dlg-sync').addEventListener('close', () => { if (scanner) { scanner.stop(); scanner = null; } });
+}
+
+// ---------------- CONFIGURACIÓ ----------------
+async function openSettings() {
+  const p = S.prefs;
+  $('#st-name').value = p.deviceName;
+  $('#st-engine').value = p.engine; $('#st-tol').value = p.tolerance;
+  $('#st-autoturn').checked = p.autoTurn; $('#st-fallback').checked = p.autoFallback;
+  $('#st-lost').value = p.lostSecs; $('#st-standby').value = p.standbyWords;
+  await refreshMics();
+  refreshModel();
+  const q = p.qlab;
+  const nat = isNative();
+  $('#ql-on').checked = q.enabled; $('#ql-host').value = q.host; $('#ql-port').value = nat ? q.udpPort : q.port; $('#ql-secure').checked = q.secure;
+  $('#ql-secure').closest('.row').hidden = nat;
+  $('#ql-host-l').textContent = nat ? 'IP del Mac de QLab' : 'IP del Mac (pont)';
+  $('#ql-port-l').textContent = nat ? 'Port OSC de QLab (UDP)' : 'Port del pont';
+  $('#ql-bridge-note').hidden = nat;
+  $('#ql-native-note').hidden = !nat;
+  $('#st-offline-row').hidden = !nat;
+  $('#st-offline').checked = !!p.preferOffline;
+  $('#st-engine').options[0].textContent = nat ? 'Android / Google (millor amb internet)' : 'Google (cal internet)';
+  $('#ql-pass').value = q.passcode; $('#ql-auto').checked = q.fireOnAuto; $('#ql-long').checked = q.fireOnLongPress;
+  $('#ql-body').hidden = !q.enabled;
+  const grid = $('#ql-types');
+  grid.replaceChildren();
+  for (const k of TYPE_KEYS) {
+    const t = q.types[k];
+    const cb = el('input', { type: 'checkbox', style: 'width:22px;height:22px;accent-color:var(--ok)' }); cb.checked = t.on;
+    const tpl = el('input', { class: 'inp', value: t.tpl, placeholder: '{n}' });
+    cb.onchange = () => { t.on = cb.checked; saveQlab(); };
+    tpl.oninput = () => { t.tpl = tpl.value || '{n}'; saveQlab(); };
+    grid.append(el('span', { class: 'sw-type', style: `background:${CUE_TYPES[k].color}` }, k), tpl, cb);
+  }
+  qlabStatusUi();
+  $('#dlg-settings').showModal();
+}
+
+function saveQlab() { savePrefs(); qlab.configure(S.prefs.qlab); }
+
+async function refreshMics() {
+  const sel = $('#st-mic');
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+    sel.replaceChildren(el('option', { value: '' }, 'Micròfon del dispositiu (per defecte)'), ...devs.filter((d) => d.deviceId && d.deviceId !== 'default').map((d, i) => el('option', { value: d.deviceId }, d.label || `Entrada ${i + 1}`)));
+    sel.value = S.prefs.micId;
+    if (sel.value !== S.prefs.micId) sel.value = '';
+  } catch (e) { /* res */ }
+}
+
+let meterStream = null;
+async function micTest() {
+  if (meterStream) { meterStream.getTracks().forEach((t) => t.stop()); meterStream = null; $('#st-mic-test').textContent = 'Prova el nivell'; $('#st-meter').style.width = '0'; return; }
+  try {
+    const audio = { echoCancellation: false, noiseSuppression: false };
+    if (S.prefs.micId) audio.deviceId = { exact: S.prefs.micId };
+    meterStream = await navigator.mediaDevices.getUserMedia({ audio });
+    await refreshMics();
+    const ctx = new AudioContext(); const an = ctx.createAnalyser(); an.fftSize = 1024;
+    ctx.createMediaStreamSource(meterStream).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    $('#st-mic-test').textContent = 'Atura la prova';
+    const loop = () => {
+      if (!meterStream) { ctx.close(); return; }
+      an.getFloatTimeDomainData(buf); let s = 0; for (const v of buf) s += v * v;
+      $('#st-meter').style.width = Math.min(100, Math.sqrt(s / buf.length) * 400) + '%';
+      requestAnimationFrame(loop);
+    };
+    loop();
+  } catch (e) { toast('No es pot obrir el micròfon: ' + e.message); }
+}
+
+async function refreshModel() {
+  const ok = await hasModel();
+  $('#st-model').textContent = ok ? '✓ Model de català instal·lat' : 'No instal·lat';
+  $('#st-model-del').hidden = !ok;
+}
+
+function qlabStatusUi() {
+  const m = { off: 'Desactivat', connecting: 'Connectant amb el pont…', connected: isNative() ? 'A punt (UDP directe) ✓' : 'Connectat amb el pont ✓', disconnected: 'Desconnectat (reintentant)', error: 'No es pot connectar' };
+  $('#ql-status').textContent = m[qlab.status] || qlab.status;
+  $('#ql-log').replaceChildren(...qlab.log.slice(0, 8).map((l) => el('div', {}, `${l.t.toLocaleTimeString()}  ${l.address}`)));
+  if (S.view === 'live') updateLiveHeader();
+}
+
+function bindSettingsUi() {
+  $('#btn-settings').onclick = () => openSettings();
+  const P = S.prefs;
+  $('#st-name').oninput = (e) => { S.prefs.deviceName = e.target.value.trim(); hub.name = S.prefs.deviceName || hub.name; savePrefs(); };
+  $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); };
+  $('#st-tol').onchange = (e) => { S.prefs.tolerance = e.target.value; savePrefs(); if (S.live.follower) S.live.follower.setTolerance(e.target.value); };
+  $('#st-autoturn').onchange = (e) => { S.prefs.autoTurn = e.target.checked; savePrefs(); };
+  $('#st-fallback').onchange = (e) => { S.prefs.autoFallback = e.target.checked; savePrefs(); };
+  $('#st-lost').onchange = (e) => { S.prefs.lostSecs = Math.max(3, +e.target.value || 8); savePrefs(); };
+  $('#st-standby').onchange = (e) => { S.prefs.standbyWords = Math.max(3, +e.target.value || 12); savePrefs(); };
+  $('#st-mic').onchange = (e) => { S.prefs.micId = e.target.value; savePrefs(); if (meterStream) { micTest(); micTest(); } };
+  $('#st-mic-test').onclick = () => micTest();
+  $('#st-mic-refresh').onclick = async () => { try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach((t) => t.stop()); } catch (e) { /* res */ } refreshMics(); };
+  $('#st-model-file').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      $('#st-model').textContent = 'Important…';
+      const n = await importModel(f, (m) => { $('#st-model').textContent = m; });
+      toast(`Model instal·lat (${(n / 1048576).toFixed(0)} MB)`);
+    } catch (er) { toast('No s’ha pogut importar: ' + er.message, 5000); }
+    e.target.value = '';
+    refreshModel();
+  };
+  $('#st-model-del').onclick = async () => { if (confirm('Esborrar el model de català?')) { await deleteModel(); refreshModel(); } };
+  $('#ql-on').onchange = (e) => { S.prefs.qlab.enabled = e.target.checked; $('#ql-body').hidden = !e.target.checked; saveQlab(); };
+  $('#ql-host').onchange = (e) => { S.prefs.qlab.host = e.target.value.trim(); saveQlab(); };
+  $('#ql-port').onchange = (e) => { if (isNative()) S.prefs.qlab.udpPort = +e.target.value || 53000; else S.prefs.qlab.port = +e.target.value || 53535; saveQlab(); };
+  $('#st-offline').onchange = (e) => { S.prefs.preferOffline = e.target.checked; savePrefs(); };
+  $('#ql-secure').onchange = (e) => { S.prefs.qlab.secure = e.target.checked; saveQlab(); };
+  $('#ql-pass').onchange = (e) => { S.prefs.qlab.passcode = e.target.value; saveQlab(); };
+  $('#ql-auto').onchange = (e) => { S.prefs.qlab.fireOnAuto = e.target.checked; saveQlab(); };
+  $('#ql-long').onchange = (e) => { S.prefs.qlab.fireOnLongPress = e.target.checked; saveQlab(); };
+  $('#st-filter').onclick = () => openFilter();
+  $('#ql-test').onclick = () => { if (qlab.test()) toast('Missatge de prova enviat a QLab'); else toast('El pont no està connectat'); };
+  $('#dlg-settings').addEventListener('close', () => { if (meterStream) micTest(); });
+  qlab.addEventListener('status', qlabStatusUi);
+  qlab.addEventListener('sent', qlabStatusUi);
+  qlab.addEventListener('reply', (e) => { toast('QLab respon: ' + e.detail.address); });
+  void P;
+}
+
+// ---------------- inici ----------------
+async function init() {
+  const saved = await db.getPref('prefs', {});
+  S.prefs = { ...structuredClone(PREF_DEFAULTS), ...saved, qlab: { ...structuredClone(QLAB_DEFAULTS), ...(saved.qlab || {}), types: { ...structuredClone(QLAB_DEFAULTS.types), ...((saved.qlab || {}).types || {}) } } };
+  hub.name = S.prefs.deviceName || 'Dispositiu';
+  qlab.configure(S.prefs.qlab);
+  document.querySelectorAll('dialog [data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
+  $('#file-pdf').onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    toast('Important el guió…', 8000);
+    const w = await importPdf(f);
+    if (w) toast(w.kind === 'scan' ? 'Guió escanejat: llegint el text en segon pla (OCR).' : 'Guió importat.');
+  };
+  bindEditUi(); bindLiveUi(); bindSyncUi(); bindSettingsUi();
+  await loadWorks();
+  runOcr();
+  requestWake();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* res */ }
+  window.__regidorBack = () => {
+    const dlg = document.querySelector('dialog[open]');
+    if (dlg) { dlg.close(); return true; }
+    if (S.view === 'live') {
+      if (S.live.hidden) setHidden(false); else toast('Per sortir del live, toca «Surt».');
+      return true;
+    }
+    if (S.view === 'edit') { show('lib'); loadWorks(); return true; }
+    return false;
+  };
+  window.__regidorIncoming = async (name) => {
+    try {
+      const r = await fetch('__incoming.pdf');
+      if (!r.ok) return;
+      const blob = await r.blob();
+      if (window.RegidorNative) window.RegidorNative.clearIncoming();
+      toast('Important el guió…', 8000);
+      const w = await importPdf(new File([blob], name || 'guio.pdf', { type: 'application/pdf' }));
+      if (w) toast('Guió importat: ' + w.title);
+    } catch (e) { toast('No s’ha pogut obrir el PDF'); }
+  };
+  if (window.RegidorNative) { const n = window.RegidorNative.pendingIncoming(); if (n) window.__regidorIncoming(n); }
+  window.__regidor = { S, hub, qlab, book: () => book, importPdf, openWork, liveGo, onHeard };
+}
+
+init();

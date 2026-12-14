@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'cat.regidor.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'cat.regidor.app'
+        minSdk 24
+        targetSdk 34
+        versionCode 2
+        versionName '1.1.0'
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('../regidor.keystore')
+            storePassword 'regidor-2026'
+            keyAlias 'regidor'
+            keyPassword 'regidor-2026'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+        debug {
+            signingConfig signingConfigs.release
+        }
+    }
+
+    androidResources {
+        noCompress 'gz', 'wasm', 'pdf', 'png'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
