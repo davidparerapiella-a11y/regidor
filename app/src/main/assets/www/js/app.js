@@ -39,7 +39,7 @@ const S = {
 };
 
 const PREF_DEFAULTS = {
-  deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, autoFallback: true, lostSecs: 8, standbyWords: 12,
+  deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, autoFallback: false, lostSecs: 12, standbyWords: 12,
   micId: '', preferOffline: false, volumeKeys: false, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
 };
 
@@ -746,9 +746,10 @@ function onLivePage(n, how) {
   if (how === 'tap' || how === 'drag' || how === 'key') {
     // l'usuari mana: el seguiment automàtic es recol·loca a l'inici de la pàgina
     if (S.live.follower) {
-      const first = S.live.index.tokens.findIndex((t) => t.page >= n);
-      S.live.follower.setPos(first < 0 ? S.live.index.tokens.length - 1 : first - 1);
+      // l'usuari ajuda: busquem primer en aquesta pàgina, sense sortir de l'automàtic
+      S.live.follower.hintPage(n);
       S.live.lastAccept = Date.now();
+      setTrack('search', `Buscant a la pàg. ${n}`);
       refreshCueStates(false);
     }
     if (hub.role === 'follower' && S.remote && S.remote.page !== n) { S.live.following = false; updateBanner(); }
@@ -790,7 +791,7 @@ function tickClock() {
   const s = Math.floor((Date.now() - S.live.start) / 1000);
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   $('#lv-clock').textContent = (h ? h + ':' + String(m).padStart(2, '0') : String(m).padStart(2, '0')) + ':' + String(x).padStart(2, '0');
-  if (S.live.mode === 'auto') checkLost();
+  if (S.live.mode === 'auto') { updateTrack(); watchdog(); }
 }
 
 // Pantalla sempre encesa mentre l'app és oberta (cap bloqueig ni apagada)
@@ -853,6 +854,8 @@ function setMode(m, silent) {
   document.querySelectorAll('#lv-mode button').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
   $('#lv-manual').hidden = m !== 'manual';
   $('#lv-auto').hidden = m !== 'auto';
+  $('#lv-track').hidden = m !== 'auto';
+  S.live.track = null;
   if (m === 'auto') startAuto();
   else { S.live.follower = null; S.live.states = new Map(); if (book && S.work && S.view === 'live') paintSheet(book.top, S.page, decorateLive); }
 }
@@ -882,6 +885,11 @@ function startAuto() {
   S.live.silentTimer = setTimeout(() => {
     if (S.live.mode === 'auto' && !S.live.heardAny) setListen('lost', `${S.live.engineName}: encara no ha sentit res. Prova el micròfon a Configuració › Prova el reconeixement.`);
   }, 9000);
+  startEngine();
+  setTrack('search', 'Escoltant…');
+}
+
+function startEngine() {
   const onWords = (words, raw) => onHeard(words, raw);
   const onStatus = (st, msg) => {
     if (st === 'error') { setListen('lost', msg); toast(msg, 4500); }
@@ -892,6 +900,7 @@ function startAuto() {
   if (S.prefs.engine === 'vosk') {
     hasModel().then((ok) => {
       if (!ok) { toast('Falta el model de català de Vosk. Carrega’l a Configuració.', 4500); setListen('lost', 'Falta el model'); return; }
+      if (S.live.mode !== 'auto') return;
       engine = new VoskEngine(onWords, onStatus, levelDot);
       engine.start(S.prefs.micId);
     });
@@ -901,6 +910,52 @@ function startAuto() {
   } else {
     engine = new WebSpeechEngine(onWords, onStatus);
     engine.start();
+  }
+}
+
+// Si el micròfon o el reconeixedor es queden penjats, els tornem a engegar sense sortir de l'automàtic
+function watchdog() {
+  if (S.live.mode !== 'auto' || !engine || !engine.stalled) return;
+  if (engine.stalled()) {
+    const now = Date.now();
+    if (S.live.lastRestart && now - S.live.lastRestart < 6000) return;
+    S.live.lastRestart = now;
+    try { engine.stop(); } catch (e) { /* res */ }
+    engine = null;
+    setListen('loading', 'Reiniciant el micròfon…');
+    startEngine();
+  }
+}
+
+// ---- indicador: sap on som? ----
+const TRACK_TXT = { ok: 'Seguint', pause: 'Pausa', search: 'Buscant…', lost: 'Perdut' };
+function setTrack(state, detail) {
+  if (S.live.track === state && S.live.trackDetail === detail) return;
+  S.live.track = state; S.live.trackDetail = detail;
+  const t = $('#lv-track');
+  t.hidden = S.live.mode !== 'auto';
+  t.dataset.state = state;
+  t.querySelector('span:last-child').textContent = detail || TRACK_TXT[state];
+}
+
+function updateTrack() {
+  if (S.live.mode !== 'auto' || !S.live.follower) return;
+  const now = Date.now();
+  const sinceAccept = now - S.live.lastAccept;
+  const speaking = now - S.live.lastHeardChange < 3000;
+  const f = S.live.follower;
+  if (f.hintUntil && now < f.hintUntil && sinceAccept > 2500) { setTrack('search', `Buscant a la pàg. ${S.page}`); return; }
+  if (sinceAccept < 6000) { setTrack('ok'); return; }
+  if (!speaking) {
+    // una pausa llarga no és perdre's: mantenim on érem
+    if (S.live.track === 'ok' || S.live.track === 'pause') setTrack('pause', 'Pausa · esperant text');
+    return;
+  }
+  if (sinceAccept < S.prefs.lostSecs * 1000) setTrack('search');
+  else {
+    if (S.live.track !== 'lost' && navigator.vibrate) navigator.vibrate([80, 60, 80]);
+    setTrack('lost', 'Perdut · posa la pàgina');
+    if (S.prefs.autoFallback && sinceAccept > S.prefs.lostSecs * 3000) { toast('El seguiment s’ha perdut: tornem a manual.', 4000); setMode('manual'); }
   }
 }
 
@@ -931,9 +986,9 @@ function onHeard(words, raw) {
   $('#la-conf').style.width = Math.round(res.conf * 100) + '%';
   $('#la-pct').textContent = Math.round(res.conf * 100) + '%';
   if (res.accepted) {
-    if (res.global) toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
+    if (res.global && S.live.track !== 'ok') toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
     S.live.lastAccept = now;
-    if (S.live.lost) { S.live.lost = false; setListen('on', 'Escoltant'); }
+    setTrack('ok');
     onPos(f.pos);
   }
 }
@@ -1003,18 +1058,11 @@ function goCue(c) {
   setTimeout(() => { if (S.live.follower) refreshCueStates(false); }, 6100);
 }
 
-function checkLost() {
-  if (!S.live.follower || !engine) return;
-  const now = Date.now();
-  const speaking = now - S.live.lastHeardChange < 2500;
-  if (speaking && now - S.live.lastAccept > S.prefs.lostSecs * 1000 && !S.live.lost) {
-    S.live.lost = true;
-    setListen('lost', 'Perdut: no trobo on som');
-    if (S.prefs.autoFallback) { toast('El seguiment s’ha perdut: tornem a manual.', 4000); setMode('manual'); if (navigator.vibrate) navigator.vibrate([100, 80, 100]); }
-  }
-}
-
 function bindLiveUi() {
+  $('#lv-track').onclick = () => {
+    const m = { ok: 'Sap on som i segueix el text.', pause: 'Pausa: no s’està parlant. Es manté a la mateixa línia.', search: 'Buscant on som… Si cal, posa la pàgina correcta i el buscarà allà.', lost: 'No troba on som. Posa la pàgina correcta (toca o llisca) i el buscarà allà. Segueix escoltant.' };
+    toast(m[S.live.track] || '', 4500);
+  };
   $('#lv-mode').onclick = (e) => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); };
   $('#lv-hide').onclick = () => setHidden(true);
   $('#lv-show').onclick = () => setHidden(false);
@@ -1459,6 +1507,8 @@ async function init() {
   const saved = await db.getPref('prefs', {});
   S.prefs = { ...structuredClone(PREF_DEFAULTS), ...saved, qlab: { ...structuredClone(QLAB_DEFAULTS), ...(saved.qlab || {}), types: { ...structuredClone(QLAB_DEFAULTS.types), ...((saved.qlab || {}).types || {}) } } };
   if (!saved.engine && (await hasBundledModel())) { S.prefs.engine = 'vosk'; savePrefs(); }
+  // 1.5: l'automàtic ja no surt sol cap a manual (millor per a pauses llargues)
+  if (!saved.m15) { S.prefs.autoFallback = false; S.prefs.lostSecs = Math.max(12, S.prefs.lostSecs || 12); S.prefs.m15 = true; savePrefs(); }
   hub.name = S.prefs.deviceName || 'Dispositiu';
   qlab.configure(S.prefs.qlab);
   document.querySelectorAll('dialog [data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });

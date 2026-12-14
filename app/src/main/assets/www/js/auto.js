@@ -130,6 +130,14 @@ export class Follower {
   }
   setTolerance(t) { this.tol = TOLERANCE[t] || TOLERANCE.mitjana; }
   setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); this.lastAccept = Date.now(); }
+  // L'usuari ha posat la pàgina a mà: durant una estona busquem primer aquí (no a tot el guió)
+  hintPage(page) {
+    const toks = this.index.tokens;
+    let first = this.pageStart[page];
+    if (first === undefined) { first = toks.findIndex((t) => t.page >= page); if (first < 0) first = toks.length; }
+    this.setPos(first - 1);
+    this.hintUntil = Date.now() + 25000;
+  }
 
   endOfPage(page) {
     const toks = this.index.tokens;
@@ -174,29 +182,33 @@ export class Follower {
   match(heard) {
     const toks = this.index.tokens;
     if (!toks.length || heard.length < 2) return null;
-    const h = heard.slice(-12);
+    const h = heard.slice(-14);
     const n = h.length;
     const maxScore = 1.8 * Math.min(n, 10);
     const now = Date.now();
-    const lost = this.pos < 0 || now - this.lastAccept > 5000;
-    // finestra normal: una mica enrere, tota la pàgina actual i la següent
+    const sinceAccept = now - this.lastAccept;
+    const hinted = this.hintUntil && now < this.hintUntil;
+    // finestra normal: una mica enrere, la pàgina actual i les dues següents (es poden saltar trossos)
     const curPage = this.pos >= 0 ? toks[this.pos].page : (toks[0] ? toks[0].page : 1);
     const lo = Math.max(0, this.pos - 40);
-    const hi = Math.min(toks.length, Math.max(this.endOfPage(curPage + 1), this.pos + 400));
+    const hi = Math.min(toks.length, Math.max(this.endOfPage(curPage + 2), this.pos + 600));
     let r = this.align(h, lo, hi);
     let conf = r ? Math.min(1, r.raw / maxScore) : 0;
     let global = false;
-    // si fa estona que no el trobem, el busquem a tot el guió (amb més exigència)
-    if (lost && (!r || conf < this.tol.thr + 0.1)) {
+    // si fa estona que no el trobem (i no ens han posat la pàgina a mà), el busquem a tot el guió
+    if ((this.pos < 0 || sinceAccept > 4000) && !hinted && (!r || conf < this.tol.thr + 0.1)) {
       const g = this.align(h, 0, toks.length);
       const gc = g ? Math.min(1, g.raw / maxScore) : 0;
-      if (g && gc > conf) { r = g; conf = gc; global = true; }
+      if (g && gc > conf + 0.05) { r = g; conf = gc; global = true; }
     }
     if (!r) return null;
-    const need = global ? this.tol.thr + 0.12 : this.tol.thr;
-    const hitsNeed = global ? this.tol.minHits + 1 : this.tol.minHits;
-    const accepted = conf >= need && r.hits >= hitsNeed && (global || r.idx >= this.pos - 3 || conf >= this.tol.thr + 0.2);
-    if (accepted) { this.pos = r.idx; this.lastAccept = now; }
+    const d = r.idx - this.pos;
+    const near = !global && d >= -3 && d <= 90;      // just on som: més tolerància
+    let need = this.tol.thr, hitsNeed = this.tol.minHits;
+    if (near) need -= 0.06;
+    if (global) { need += 0.1; hitsNeed += 1; }
+    const accepted = conf >= need && r.hits >= hitsNeed && (global || d >= -3 || conf >= this.tol.thr + 0.2);
+    if (accepted) { this.pos = r.idx; this.lastAccept = now; this.hintUntil = 0; }
     return { idx: r.idx, conf, accepted, hits: r.hits, global };
   }
 }
@@ -266,7 +278,9 @@ export class NativeSpeechEngine {
       network: 'El reconeixement d’Android necessita internet (o el paquet de català sense connexió). Sense connexió, fes servir Vosk.',
       'offline-lang': 'No hi ha català sense connexió en aquest dispositiu: es fa servir amb connexió.',
     };
+    this.lastEvent = Date.now();
     window.__regidorSpeech = (type, text) => {
+      this.lastEvent = Date.now();
       if (type === 'partial') { this.buf.setInterim(text); this.onWords(this.buf.last(10), this.buf.rawTail()); }
       else if (type === 'final') { this.buf.pushFinal(text); this.onWords(this.buf.last(10), this.buf.rawTail()); }
       else if (type === 'ready') this.onStatus('listening');
@@ -277,6 +291,7 @@ export class NativeSpeechEngine {
     };
     window.RegidorNative.speechStart('ca-ES', !!preferOffline);
   }
+  stalled() { return this.lastEvent && Date.now() - this.lastEvent > 12000; }
   stop() {
     try { window.RegidorNative.speechStop(); } catch (e) { /* res */ }
     window.__regidorSpeech = null;
@@ -313,7 +328,10 @@ export class VoskEngine {
       rec.on('partialresult', (m) => { const p = m.result && m.result.partial; if (p) { this.buf.setInterim(p); this.onWords(this.buf.last(10), this.buf.rawTail()); } });
       const src = this.ctx.createMediaStreamSource(this.stream);
       const node = this.node = this.ctx.createScriptProcessor(4096, 1, 1);
+      this.lastAudio = Date.now();
+      this.stream.getAudioTracks().forEach((t) => { t.onended = () => { this.trackEnded = true; }; });
       node.onaudioprocess = (ev) => {
+        this.lastAudio = Date.now();
         try { rec.acceptWaveform(ev.inputBuffer); } catch (er) { /* res */ }
         if (this.onLevel) {
           const d = ev.inputBuffer.getChannelData(0); let s = 0;
@@ -329,6 +347,8 @@ export class VoskEngine {
       this.onStatus('error', 'No s’ha pogut iniciar Vosk: ' + m);
     }
   }
+  // true si el micròfon s'ha quedat penjat (no arriba àudio)
+  stalled() { return !this.stopped && this.lastAudio && (this.trackEnded || Date.now() - this.lastAudio > 4000 || (this.ctx && this.ctx.state === 'suspended')); }
   stop() {
     this.stopped = true;
     try { this.node && this.node.disconnect(); } catch (e) { /* res */ }
