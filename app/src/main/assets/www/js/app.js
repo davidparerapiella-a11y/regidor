@@ -40,7 +40,7 @@ const S = {
 
 const PREF_DEFAULTS = {
   deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, autoFallback: false, lostSecs: 12, standbyWords: 12,
-  micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
+  micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, noiseFilter: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
 };
 
 const hub = new SyncHub();
@@ -693,6 +693,7 @@ let clockTimer, wakeLock;
 function enterLive() {
   show('live');
   S.live.start = Date.now();
+  S.live.qlabFired = new Set();
   S.live.following = true;
   S.live.states = new Map();
   if (!book) {
@@ -743,6 +744,10 @@ function onLivePage(n, how) {
   updateLiveHeader();
   updateLiveFooter();
   preload(n, book.W);
+  if ((how === 'tap' || how === 'drag' || how === 'key') && S.live.qlabFired && S.live.prevPage && n < S.live.prevPage) {
+    for (const c of S.work.cues) if (c.page >= n) S.live.qlabFired.delete(c.id);
+  }
+  S.live.prevPage = n;
   if (how === 'tap' || how === 'drag' || how === 'key') {
     // l'usuari mana: el seguiment automàtic es recol·loca a l'inici de la pàgina
     if (S.live.follower) {
@@ -834,7 +839,7 @@ function longPressSticker(target) {
   if (!c) return false;
   if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnLongPress) {
     const r = qlab.fire(c);
-    if (r) { flashGo(c); toast(`→ QLab ${r}`); } else if (r === null) toast(`${cueLabel(c)} no s’envia a QLab (tipus desactivat)`); else toast('QLab no està connectat');
+    if (r) { flashGo(c); toast(`→ QLab ${r}`); if (S.live.qlabFired) S.live.qlabFired.add(c.id); } else if (r === null) toast(`${cueLabel(c)} no s’envia a QLab (tipus desactivat)`); else toast('QLab no està connectat');
   } else toast(`${cueLabel(c)}${c.desc ? ' · ' + c.desc : ''}`);
   return true;
 }
@@ -875,6 +880,7 @@ function startAuto() {
   S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
   S.live.fired = new Set(S.live.anchors.filter((a) => a.idx <= S.live.follower.pos).map((a) => a.cue.id));
   S.live.lastAccept = 0; S.live.lastHeardChange = 0; S.live.lost = false;
+  S.live.paused = false; $('#la-pause').classList.remove('on'); $('#la-pause').lastChild.textContent = 'Pausa l’escolta';
   S.live.nowCue = null;
   refreshCueStates(false);
   const pageWords = S.live.index.tokens.filter((t) => t.page === S.page).length;
@@ -902,7 +908,7 @@ function startEngine() {
       if (!ok) { toast('Falta el model de català de Vosk. Carrega’l a Configuració.', 4500); setListen('lost', 'Falta el model'); return; }
       if (S.live.mode !== 'auto') return;
       engine = new VoskEngine(onWords, onStatus, levelDot);
-      engine.start(S.prefs.micId, S.prefs.vocabLimit ? (S.live.vocab ||= buildVocabulary(S.texts)) : null);
+      engine.start(S.prefs.micId, S.prefs.vocabLimit ? (S.live.vocab ||= buildVocabulary(S.texts)) : null, S.prefs.noiseFilter && !S.prefs.micId);
     });
   } else if (hasNativeSpeech()) {
     engine = new NativeSpeechEngine(onWords, onStatus, levelDot);
@@ -928,7 +934,7 @@ function watchdog() {
 }
 
 // ---- indicador: sap on som? ----
-const TRACK_TXT = { ok: 'Seguint', pause: 'Pausa', search: 'Buscant…', lost: 'Perdut' };
+const TRACK_TXT = { ok: 'Seguint', pause: 'Pausa', search: 'Buscant…', lost: 'Perdut', muted: 'Escolta en pausa' };
 function setTrack(state, detail) {
   if (S.live.track === state && S.live.trackDetail === detail) return;
   S.live.track = state; S.live.trackDetail = detail;
@@ -939,7 +945,7 @@ function setTrack(state, detail) {
 }
 
 function updateTrack() {
-  if (S.live.mode !== 'auto' || !S.live.follower) return;
+  if (S.live.mode !== 'auto' || !S.live.follower || S.live.paused) return;
   const now = Date.now();
   const sinceAccept = now - S.live.lastAccept;
   const speaking = now - S.live.lastHeardChange < 3000;
@@ -971,7 +977,15 @@ function setListen(state, text) {
 }
 
 let lastMatch = 0, pendingWords = null;
+function setListenPaused(on) {
+  S.live.paused = on;
+  $('#la-pause').classList.toggle('on', on);
+  $('#la-pause').lastChild.textContent = on ? 'Escolta en pausa · toca per reprendre' : 'Pausa l’escolta';
+  if (on) setTrack('muted', 'Escolta en pausa');
+  else { S.live.track = null; updateTrack(); }
+}
 function onHeard(words, raw) {
+  if (S.live.paused) return;
   if (!S.live.heardAny) { S.live.heardAny = true; setListen('on', `Escoltant (${S.live.engineName})`); }
   if (raw !== S.live.lastRaw) { S.live.lastRaw = raw; S.live.lastHeardChange = Date.now(); }
   $('#la-heard').textContent = raw;
@@ -987,6 +1001,8 @@ function onHeard(words, raw) {
   $('#la-pct').textContent = Math.round(res.conf * 100) + '%';
   if (res.accepted) {
     if (res.progressed) {
+      S.live.lastJump = res.jump;
+      S.live.lastFirm = res.hits >= 4;
       if (res.global && S.live.track !== 'ok') toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
       S.live.lastAccept = now;
       setTrack('ok');
@@ -1004,20 +1020,26 @@ function onPos(pos) {
     const L = S.live.index.lines[tk.line];
     if (L && L.page === S.page) book.top.setHighlight(L.y0, L.y1);
   }
-  refreshCueStates(true);
+  refreshCueStates(true, S.live.lastJump || 0);
 }
 
-function refreshCueStates(fire) {
+function refreshCueStates(fire, jump = 0) {
   const f = S.live.follower;
   if (!f) return;
   const pos = f.pos;
+  // si d'un sol cop passem més d'un cue (salt de text), no els disparem: es marquen com a saltats
+  const crossing = fire ? S.live.anchors.filter((a) => a.idx <= pos && !S.live.fired.has(a.cue.id)) : [];
+  // (cues simultanis —mateixa línia— sí que es disparen junts)
+  const span = crossing.length ? crossing[crossing.length - 1].idx - crossing[0].idx : 0;
+  const skipped = fire && (jump > 60 || span > 25);
+  if (skipped && crossing.length) toast(`Salt de text: no s’han disparat ${crossing.map((a) => cueLabel(a.cue)).join(', ')}`, 4000);
   const states = new Map();
   let standby = null, after = null;
   for (const a of S.live.anchors) {
     if (a.idx <= pos) {
       if (!S.live.fired.has(a.cue.id)) {
         S.live.fired.add(a.cue.id);
-        if (fire) goCue(a.cue);
+        if (fire && !skipped) goCue(a.cue);
       }
       states.set(a.cue.id, 'done');
     } else {
@@ -1053,15 +1075,24 @@ function goCue(c) {
     flashGo(c);
     if (navigator.vibrate) navigator.vibrate(120);
   }
-  if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnAuto) {
-    const r = qlab.fire(c);
-    if (r) toast(`→ QLab ${r}`, 1500);
+  if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnAuto && qlab.cueNumberFor(c) != null) {
+    if (S.live.qlabFired.has(c.id)) {
+      // ja enviat en aquesta funció: no el repetim
+    } else if (!S.live.lastFirm) {
+      toast(`QLab: ${cueLabel(c)} NO enviat (seguiment poc segur). Mantén premut el sticker per enviar-lo.`, 5000);
+      if (navigator.vibrate) navigator.vibrate([60, 40, 60, 40, 60]);
+    } else {
+      const r = qlab.fire(c);
+      if (r) { S.live.qlabFired.add(c.id); toast(`→ QLab ${r}`, 1500); }
+    }
   }
   setTimeout(() => { if (S.live.follower) refreshCueStates(false); }, 6100);
 }
 
 function bindLiveUi() {
+  $('#la-pause').onclick = () => setListenPaused(!S.live.paused);
   $('#lv-track').onclick = () => {
+    if (S.live.paused) { setListenPaused(false); return; }
     const m = { ok: 'Sap on som i segueix el text.', pause: 'Pausa: no s’està parlant. Es manté a la mateixa línia.', search: 'Buscant on som… Si cal, posa la pàgina correcta i el buscarà allà.', lost: 'No troba on som. Posa la pàgina correcta (toca o llisca) i el buscarà allà. Segueix escoltant.' };
     toast(m[S.live.track] || '', 4500);
   };
@@ -1309,6 +1340,7 @@ async function openSettings() {
   $('#st-volkeys-row').hidden = !nat;
   $('#st-volkeys').checked = !!p.volumeKeys;
   $('#st-vocab').checked = p.vocabLimit !== false;
+  $('#st-noise').checked = p.noiseFilter !== false;
   $('#st-offline').checked = !!p.preferOffline;
   $('#st-engine').options[0].textContent = nat ? 'Android / Google (millor amb internet)' : 'Google (cal internet)';
   $('#ql-pass').value = q.passcode; $('#ql-auto').checked = q.fireOnAuto; $('#ql-long').checked = q.fireOnLongPress;
@@ -1433,6 +1465,7 @@ function bindSettingsUi() {
   $('#ql-host').onchange = (e) => { S.prefs.qlab.host = e.target.value.trim(); saveQlab(); };
   $('#ql-port').onchange = (e) => { if (isNative()) S.prefs.qlab.udpPort = +e.target.value || 53000; else S.prefs.qlab.port = +e.target.value || 53535; saveQlab(); };
   $('#st-offline').onchange = (e) => { S.prefs.preferOffline = e.target.checked; savePrefs(); };
+  $('#st-noise').onchange = (e) => { S.prefs.noiseFilter = e.target.checked; savePrefs(); };
   $('#st-vocab').onchange = (e) => { S.prefs.vocabLimit = e.target.checked; savePrefs(); };
   $('#st-volkeys').onchange = (e) => { S.prefs.volumeKeys = e.target.checked; savePrefs(); };
   $('#ql-secure').onchange = (e) => { S.prefs.qlab.secure = e.target.checked; saveQlab(); };

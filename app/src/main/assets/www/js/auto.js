@@ -10,6 +10,10 @@ export function normWords(s) {
     .trim().split(/\s+/).filter(Boolean);
 }
 
+// Paraules buides (articles, preposicions...): no serveixen per saber on som
+const STOP = new Set('a al als amb de del dels el els en es et em ens hi ho i ja la les li lo me mes ni no o per que qui se si te un una unes uns us va ve vaig vas van ha he han hem heu ho eh ah oh doncs pero com tot molt mes'.split(' '));
+export function isStrong(w) { return w.length >= 3 && !STOP.has(w); }
+
 // Clau fonètica aproximada del català: iguala errors típics del reconeixedor (b/v, s/ç/z, c/qu/k, h muda, r final...)
 export function phon(w) {
   return w
@@ -55,7 +59,7 @@ export function buildIndex(texts, pageCount) {
         const x = (w.x0 + w.x1) / 2;
         for (const piece of normWords(raw)) {
           const ti = tokens.length;
-          tokens.push({ w: piece, p: phon(piece), page: n, line: li, x });
+          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, line: li, x });
           if (entry.first < 0) entry.first = ti;
           entry.last = ti;
           entry.words.push(ti);
@@ -143,7 +147,7 @@ export class Follower {
     index.tokens.forEach((t, i) => { if (this.pageStart[t.page] === undefined) this.pageStart[t.page] = i; });
   }
   setTolerance(t) { this.tol = TOLERANCE[t] || TOLERANCE.mitjana; }
-  setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); this.lastAccept = Date.now(); }
+  setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); this.lastAccept = Date.now(); this.lastProgress = Date.now(); this.pending = null; }
   // L'usuari ha posat la pàgina a mà: durant una estona busquem primer aquí (no a tot el guió)
   hintPage(page) {
     const toks = this.index.tokens;
@@ -167,6 +171,12 @@ export class Follower {
     if (m <= 0) return null;
     let prev = new Float32Array(m + 1), cur = new Float32Array(m + 1);
     let prevHits = new Uint8Array(m + 1), curHits = new Uint8Array(m + 1);
+    // paraules «fortes» (>3 lletres) coincidents per davant de la posició actual: són les que poden fer avançar
+    let prevNew = new Uint8Array(m + 1), curNew = new Uint8Array(m + 1);
+    // on comença la coincidència (per saber si continua just on érem o salta endavant)
+    let prevSt = new Int32Array(m + 1), curSt = new Int32Array(m + 1);
+    let prevAn = new Uint8Array(m + 1), curAn = new Uint8Array(m + 1); // totes les coincidències noves (qualsevol paraula)
+    const pos = this.pos;
     let best = null;
     for (let i = 1; i <= n; i++) {
       cur[0] = 0; curHits[0] = 0;
@@ -174,22 +184,29 @@ export class Follower {
         const tk = toks[lo + j - 1];
         const s = sim(h[i - 1], tk.w, hp[i - 1], tk.p);
         let v = prev[j - 1] + s, hv = prevHits[j - 1] + (s > 0 ? 1 : 0);
+        const firm = s >= 1.5; // idèntica, sona igual o quasi idèntica
+        let nv = prevNew[j - 1] + (firm && lo + j - 1 > pos && tk.s ? 1 : 0);
+        let sv = prev[j - 1] > 0 ? prevSt[j - 1] : lo + j - 1;
+        let an = prevAn[j - 1] + ((firm || (s > 0 && tk.w.length <= 2)) && lo + j - 1 > pos ? 1 : 0);
         const up = prev[j] - 0.9;       // paraula dita que no és al guió (improvisació)
         const left = cur[j - 1] - 0.5;  // paraula del guió que s'han saltat
-        if (up > v) { v = up; hv = prevHits[j]; }
-        if (left > v) { v = left; hv = curHits[j - 1]; }
-        if (v <= 0) { v = 0; hv = 0; }
-        cur[j] = v; curHits[j] = hv;
+        if (up > v) { v = up; hv = prevHits[j]; nv = prevNew[j]; sv = prevSt[j]; an = prevAn[j]; }
+        if (left > v) { v = left; hv = curHits[j - 1]; nv = curNew[j - 1]; sv = curSt[j - 1]; an = curAn[j - 1]; }
+        if (v <= 0) { v = 0; hv = 0; nv = 0; sv = lo + j; an = 0; }
+        cur[j] = v; curHits[j] = hv; curNew[j] = nv; curSt[j] = sv; curAn[j] = an;
         if (i >= n - 1 && v > 0) {
           const j0 = lo + j - 1;
           const d = this.pos < 0 ? 0 : j0 - this.pos;
           // només per desempatar: preferim el que ve just després d'on som
           const rank = v - (d >= 0 ? 0.0015 * d : 0.06 * -d);
-          if (!best || rank > best.rank) best = { idx: j0, raw: v, rank, hits: hv };
+          if (!best || rank > best.rank) best = { idx: j0, raw: v, rank, hits: hv, strong: nv, start: curSt[j], fresh: curAn[j] };
         }
       }
       [prev, cur] = [cur, prev];
       [prevHits, curHits] = [curHits, prevHits];
+      [prevNew, curNew] = [curNew, prevNew];
+      [prevSt, curSt] = [curSt, prevSt];
+      [prevAn, curAn] = [curAn, prevAn];
     }
     return best;
   }
@@ -223,12 +240,42 @@ export class Follower {
     let need = this.tol.thr, hitsNeed = this.tol.minHits;
     if (near) need -= 0.06;
     if (global) { need += 0.1; hitsNeed += 1; }
-    const accepted = conf >= need && r.hits >= hitsNeed && (global || d >= -3 || conf >= this.tol.thr + 0.2);
+    let accepted = conf >= need && r.hits >= hitsNeed && (global || d >= -3 || conf >= this.tol.thr + 0.2);
+    // Per avançar més de 6 paraules cal que ho avalin almenys 2 paraules «fortes» noves (no només «la», «el», «i»...)
+    // qualsevol avanç ha d'estar avalat per almenys 2 paraules noves (una sola paraula pot ser soroll)
+    // (excepte un pas d'1-2 paraules exactes just a continuació: és el final d'una rèplica i el cue no pot esperar)
+    if (accepted && this.pos >= 0 && d > 0 && (r.fresh || 0) < (d <= 2 ? 1 : 2)) accepted = false;
+    if (accepted && this.pos >= 0 && d > 6) {
+      const st = r.strong || 0;
+      // continua just on érem? (la coincidència comença tocant la posició actual)
+      const continuous = r.start <= this.pos + 6;
+      const ok = hinted ? r.hits >= 3
+        : continuous ? (r.hits >= 3 && st >= 1)
+        : d <= 20 ? st >= 2 && r.hits >= 3
+        : st >= 3;
+      if (!ok) accepted = false;
+    }
+    // Límit de velocitat: un actor no diu més de ~4 paraules per segon. Un salt més gran (s'han saltat text,
+    // o ha estat soroll/riures que s'assemblen al guió) s'ha de CONFIRMAR amb una segona coincidència al mateix lloc.
+    if (accepted && this.pos >= 0) {
+      const dt = Math.max(0, (now - (this.lastProgress || now)) / 1000);
+      const allowed = 30 + 4.5 * dt;
+      if (global || d > allowed || d < -3) {
+        const p = this.pending;
+        if (p && Math.abs(p.idx - r.idx) <= 25 && now - p.t < 9000 && r.idx >= p.idx - 3) {
+          this.pending = null;
+        } else {
+          this.pending = { idx: r.idx, t: now };
+          accepted = false;
+        }
+      } else this.pending = null;
+    }
     // només compta com a «seguint» si avança: tornar a trobar les mateixes paraules velles no és seguir
     const progressed = accepted && (this.pos < 0 || r.idx > this.pos);
+    const jump = accepted ? r.idx - this.pos : 0;
     if (accepted) this.pos = r.idx;
-    if (progressed) { this.lastAccept = now; this.hintUntil = 0; }
-    return { idx: r.idx, conf, accepted, progressed, hits: r.hits, global };
+    if (progressed) { this.lastAccept = now; this.lastProgress = now; this.hintUntil = 0; }
+    return { idx: r.idx, conf, accepted, progressed, jump, hits: r.hits, global, pending: !!this.pending };
   }
 }
 
@@ -356,8 +403,9 @@ export class VoskEngine {
     this.onWords = onWords; this.onStatus = onStatus; this.onLevel = onLevel;
     this.buf = new WordBuffer();
   }
-  async start(deviceId, vocabulary) {
+  async start(deviceId, vocabulary, noiseFilter) {
     this.stopped = false;
+    this.noiseFilter = noiseFilter;
     try {
       this.onStatus('loading', VoskEngine.model ? 'Iniciant el micròfon…' : 'Carregant el model de veu… (la primera vegada pot trigar un minut)');
       if (!window.Vosk) await loadScript('lib/vosk.js');
@@ -367,7 +415,7 @@ export class VoskEngine {
       }
       const model = VoskEngine.model = await VoskEngine.modelP;
       if (this.stopped) return;
-      const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 };
+      const audio = { echoCancellation: false, noiseSuppression: !!this.noiseFilter, autoGainControl: true, channelCount: 1 };
       if (deviceId) audio.deviceId = { exact: deviceId };
       this.stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
       if (this.stopped) { this.stream.getTracks().forEach((t) => t.stop()); return; }
@@ -379,7 +427,14 @@ export class VoskEngine {
       }
       if (!rec) rec = new model.KaldiRecognizer(this.ctx.sampleRate);
       this.rec = rec;
-      rec.on('result', (m) => { if (m.result && m.result.text) { this.buf.pushFinal(m.result.text); this.onWords(this.buf.last(14), this.buf.rawTail()); } });
+      try { rec.setWords(true); } catch (er) { /* versió sense confiança */ }
+      rec.on('result', (m) => {
+        const r = m.result || {};
+        let text = r.text || '';
+        // paraules amb poca confiança (soroll, riures, veus llunyanes): fora
+        if (Array.isArray(r.result) && r.result.length) text = r.result.filter((x) => (x.conf ?? 1) >= 0.55).map((x) => x.word).join(' ');
+        if (text) { this.buf.pushFinal(text); this.onWords(this.buf.last(14), this.buf.rawTail()); }
+      });
       rec.on('partialresult', (m) => { const p = m.result && m.result.partial; if (p) { this.buf.setInterim(p); this.onWords(this.buf.last(14), this.buf.rawTail()); } });
       const src = this.ctx.createMediaStreamSource(this.stream);
       const node = this.node = this.ctx.createScriptProcessor(4096, 1, 1);
