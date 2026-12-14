@@ -675,27 +675,39 @@ function startAuto() {
   S.live.lastAccept = Date.now(); S.live.lastHeardChange = 0; S.live.lost = false;
   S.live.nowCue = null;
   refreshCueStates(false);
-  setListen('loading', 'Iniciant…');
+  const pageWords = S.live.index.tokens.filter((t) => t.page === S.page).length;
+  S.live.engineName = S.prefs.engine === 'vosk' ? 'Vosk' : hasNativeSpeech() ? 'Android' : 'Google';
+  S.live.heardAny = false;
+  setListen('loading', `Iniciant ${S.live.engineName}… (${pageWords} paraules en aquesta pàgina)`);
+  clearTimeout(S.live.silentTimer);
+  S.live.silentTimer = setTimeout(() => {
+    if (S.live.mode === 'auto' && !S.live.heardAny) setListen('lost', `${S.live.engineName}: encara no ha sentit res. Prova el micròfon a Configuració › Prova el reconeixement.`);
+  }, 9000);
   const onWords = (words, raw) => onHeard(words, raw);
   const onStatus = (st, msg) => {
     if (st === 'error') { setListen('lost', msg); toast(msg, 4500); }
     else if (st === 'warn') { setListen('lost', msg); }
-    else if (st === 'listening') setListen('on', 'Escoltant');
+    else if (st === 'listening') { if (!S.live.heardAny) setListen('on', `Escoltant (${S.live.engineName})`); }
     else if (st === 'loading') setListen('loading', msg);
   };
   if (S.prefs.engine === 'vosk') {
     hasModel().then((ok) => {
       if (!ok) { toast('Falta el model de català de Vosk. Carrega’l a Configuració.', 4500); setListen('lost', 'Falta el model'); return; }
-      engine = new VoskEngine(onWords, onStatus, null);
+      engine = new VoskEngine(onWords, onStatus, levelDot);
       engine.start(S.prefs.micId);
     });
   } else if (hasNativeSpeech()) {
-    engine = new NativeSpeechEngine(onWords, onStatus, null);
+    engine = new NativeSpeechEngine(onWords, onStatus, levelDot);
     engine.start(S.prefs.preferOffline);
   } else {
     engine = new WebSpeechEngine(onWords, onStatus);
     engine.start();
   }
+}
+
+function levelDot(v) {
+  const m = $('#la-mic');
+  if (m) m.style.boxShadow = `0 0 0 ${Math.round(2 + v * 10)}px rgba(61,214,140,${(0.15 + v * 0.35).toFixed(2)})`;
 }
 
 function setListen(state, text) {
@@ -706,6 +718,7 @@ function setListen(state, text) {
 
 let lastMatch = 0, pendingWords = null;
 function onHeard(words, raw) {
+  if (!S.live.heardAny) { S.live.heardAny = true; setListen('on', `Escoltant (${S.live.engineName})`); }
   if (raw !== S.live.lastRaw) { S.live.lastRaw = raw; S.live.lastHeardChange = Date.now(); }
   $('#la-heard').textContent = raw;
   pendingWords = words;
@@ -719,6 +732,7 @@ function onHeard(words, raw) {
   $('#la-conf').style.width = Math.round(res.conf * 100) + '%';
   $('#la-pct').textContent = Math.round(res.conf * 100) + '%';
   if (res.accepted) {
+    if (res.global) toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
     S.live.lastAccept = now;
     if (S.live.lost) { S.live.lost = false; setListen('on', 'Escoltant'); }
     onPos(f.pos);
@@ -1093,6 +1107,35 @@ async function micTest() {
   } catch (e) { toast('No es pot obrir el micròfon: ' + e.message); }
 }
 
+let testEngine = null;
+async function speechTest() {
+  const out = $('#st-sr-out'), btn = $('#st-sr-test');
+  if (testEngine) { testEngine.stop(); testEngine = null; btn.textContent = 'Prova el reconeixement'; return; }
+  if (S.live.mode === 'auto') { toast('Atura primer el mode automàtic'); return; }
+  out.hidden = false; out.textContent = 'Iniciant…';
+  btn.textContent = 'Atura la prova';
+  const onWords = (w, raw) => { out.textContent = '✓ Sentit: ' + raw; };
+  const onStatus = (st, msg) => {
+    if (st === 'listening' && out.textContent.startsWith('Iniciant')) out.textContent = 'Escoltant… parla en català a prop del dispositiu.';
+    if (st === 'error' || st === 'warn' || st === 'loading') out.textContent = (st === 'loading' ? '' : '⚠ ') + msg;
+    if (st === 'info' && !out.textContent.startsWith('✓')) {
+      const why = { 6: 'no ha detectat veu', 7: 'ha sentit so però no ha entès paraules', 11: 'el servei de veu s’ha desconnectat' }[msg] || 'codi ' + msg;
+      out.textContent = `Escoltant… (darrer intent: ${why}). Parla en català a prop del dispositiu.`;
+    }
+  };
+  if (S.prefs.engine === 'vosk') {
+    if (!(await hasModel())) { out.textContent = '⚠ Falta el model de català de Vosk.'; btn.textContent = 'Prova el reconeixement'; return; }
+    testEngine = new VoskEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
+    testEngine.start(S.prefs.micId);
+  } else if (hasNativeSpeech()) {
+    testEngine = new NativeSpeechEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
+    testEngine.start(S.prefs.preferOffline);
+  } else {
+    testEngine = new WebSpeechEngine(onWords, onStatus);
+    testEngine.start();
+  }
+}
+
 async function refreshModel() {
   const ok = await hasModel();
   $('#st-model').textContent = ok ? '✓ Model de català instal·lat' : 'No instal·lat';
@@ -1139,8 +1182,9 @@ function bindSettingsUi() {
   $('#ql-auto').onchange = (e) => { S.prefs.qlab.fireOnAuto = e.target.checked; saveQlab(); };
   $('#ql-long').onchange = (e) => { S.prefs.qlab.fireOnLongPress = e.target.checked; saveQlab(); };
   $('#st-filter').onclick = () => openFilter();
+  $('#st-sr-test').onclick = () => speechTest();
   $('#ql-test').onclick = () => { if (qlab.test()) toast('Missatge de prova enviat a QLab'); else toast('El pont no està connectat'); };
-  $('#dlg-settings').addEventListener('close', () => { if (meterStream) micTest(); });
+  $('#dlg-settings').addEventListener('close', () => { if (meterStream) micTest(); if (testEngine) speechTest(); });
   qlab.addEventListener('status', qlabStatusUi);
   qlab.addEventListener('sent', qlabStatusUi);
   qlab.addEventListener('reply', (e) => { toast('QLab respon: ' + e.detail.address); });

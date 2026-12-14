@@ -128,6 +128,8 @@
       <span class="cap">Mode automàtic</span>
       <label class="row">Motor de reconeixement
         <select class="inp" id="st-engine"><option value="google">Google (cal internet)</option><option value="vosk">Vosk (sense connexió)</option></select></label>
+      <div class="row"><span>Comprova què sent el dispositiu</span><button class="btn sm" id="st-sr-test">Prova el reconeixement</button></div>
+      <div class="code" id="st-sr-out" hidden style="font-size:14px;user-select:text"></div>
       <label class="row">Tolerància
         <select class="inp" id="st-tol"><option value="baixa">Baixa (text exacte)</option><option value="mitjana">Mitjana</option><option value="alta">Alta (improvisen molt)</option></select></label>
       <label class="row" id="st-offline-row" hidden>Prova primer sense connexió (paquet de català d’Android)<input type="checkbox" id="st-offline"></label>
@@ -170,7 +172,7 @@
         <p class="hint">Per seguretat, cada funció cal <b>armar</b> QLab des del botó «QLab» de la pantalla Live.</p>
       </div>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.1 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.2 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 

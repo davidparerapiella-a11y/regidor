@@ -18,10 +18,14 @@ const isSpeakerWord = (w) => /^[A-ZÀ-ÖØ-ÞÇ'’·\-]{2,}[.:,—–\-]*$/.tes
 export function buildIndex(texts, pageCount) {
   const tokens = []; // {w, page, line, y0, y1, x}
   const lines = [];  // {page, y0, y1, first, last}  (first/last = índexs de token, -1 si cap)
-  let depth = 0;
+  let depth = 0, depthLines = 0;
   for (let n = 1; n <= pageCount; n++) {
     const ls = (texts[n] || []).slice().sort((a, b) => a.y0 - b.y0);
     for (const L of ls) {
+      // una acotació no dura més de 4 línies, i una rèplica nova (NOM.—) sempre la tanca
+      const firstRaw = (L.words && L.words[0] ? L.words[0].t : L.t.split(/\s+/)[0]) || '';
+      if (depth > 0 && (depthLines >= 4 || isSpeakerWord(firstRaw))) depth = 0;
+      depthLines = depth > 0 ? depthLines + 1 : 0;
       const li = lines.length;
       const entry = { page: n, y0: L.y0, y1: L.y1, x1: L.x1, first: -1, last: -1, words: [] };
       lines.push(entry);
@@ -32,7 +36,7 @@ export function buildIndex(texts, pageCount) {
         const opens = (raw.match(/\(/g) || []).length;
         const closes = (raw.match(/\)/g) || []).length;
         const startsInside = depth > 0 || raw.startsWith('(');
-        depth = Math.max(0, depth + opens - closes);
+        depth = Math.min(1, Math.max(0, depth + opens - closes));
         if (lead && isSpeakerWord(raw)) { continue; }
         lead = false;
         if (startsInside) continue;
@@ -117,50 +121,82 @@ export class Follower {
   constructor(index, tolerance = 'mitjana') {
     this.index = index;
     this.pos = -1;
+    this.lastAccept = 0;
     this.setTolerance(tolerance);
+    // primera paraula de cada pàgina (per definir la finestra de cerca)
+    this.pageStart = {};
+    index.tokens.forEach((t, i) => { if (this.pageStart[t.page] === undefined) this.pageStart[t.page] = i; });
   }
   setTolerance(t) { this.tol = TOLERANCE[t] || TOLERANCE.mitjana; }
-  setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); }
+  setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); this.lastAccept = Date.now(); }
 
-  // heard: paraules normalitzades (les últimes)
-  match(heard) {
+  endOfPage(page) {
     const toks = this.index.tokens;
-    if (!toks.length || heard.length < 2) return null;
-    const h = heard.slice(-10);
-    const n = h.length;
-    const lo = Math.max(0, this.pos - 25);
-    const hi = Math.min(toks.length, Math.max(this.pos, 0) + 160);
-    const m = hi - lo;
+    for (let p = page + 1; p <= page + 60; p++) if (this.pageStart[p] !== undefined) return this.pageStart[p];
+    return toks.length;
+  }
+
+  // Alineament local (Smith-Waterman) entre el que s'ha sentit i un tros del guió
+  align(h, lo, hi) {
+    const toks = this.index.tokens;
+    const n = h.length, m = hi - lo;
     if (m <= 0) return null;
     let prev = new Float32Array(m + 1), cur = new Float32Array(m + 1);
     let prevHits = new Uint8Array(m + 1), curHits = new Uint8Array(m + 1);
-    let best = 0, bestJ = -1, bestHits = 0;
+    let best = null;
     for (let i = 1; i <= n; i++) {
       cur[0] = 0; curHits[0] = 0;
       for (let j = 1; j <= m; j++) {
         const s = sim(h[i - 1], toks[lo + j - 1].w);
         let v = prev[j - 1] + s, hv = prevHits[j - 1] + (s > 0 ? 1 : 0);
-        const up = prev[j] - 0.9;          // paraula dita que no és al guió (improvisació)
-        const left = cur[j - 1] - 0.5;     // paraula del guió que s'han saltat
+        const up = prev[j] - 0.9;       // paraula dita que no és al guió (improvisació)
+        const left = cur[j - 1] - 0.5;  // paraula del guió que s'han saltat
         if (up > v) { v = up; hv = prevHits[j]; }
         if (left > v) { v = left; hv = curHits[j - 1]; }
         if (v <= 0) { v = 0; hv = 0; }
         cur[j] = v; curHits[j] = hv;
         if (i >= n - 1 && v > 0) {
           const j0 = lo + j - 1;
-          const dist = j0 - this.pos;
-          const adj = v - (dist > 0 ? 0.012 * dist : 0.08 * -dist);
-          if (adj > best) { best = adj; bestJ = j0; bestHits = hv; }
+          const d = this.pos < 0 ? 0 : j0 - this.pos;
+          // només per desempatar: preferim el que ve just després d'on som
+          const rank = v - (d >= 0 ? 0.0015 * d : 0.06 * -d);
+          if (!best || rank > best.rank) best = { idx: j0, raw: v, rank, hits: hv };
         }
       }
       [prev, cur] = [cur, prev];
       [prevHits, curHits] = [curHits, prevHits];
     }
-    if (bestJ < 0) return null;
-    const conf = Math.max(0, Math.min(1, best / (1.8 * Math.min(n, 8))));
-    const accepted = conf >= this.tol.thr && bestHits >= this.tol.minHits && (bestJ >= this.pos - 3 || conf >= this.tol.thr + 0.2);
-    if (accepted) this.pos = bestJ;
-    return { idx: bestJ, conf, accepted, hits: bestHits };
+    return best;
+  }
+
+  // heard: paraules normalitzades (les últimes)
+  match(heard) {
+    const toks = this.index.tokens;
+    if (!toks.length || heard.length < 2) return null;
+    const h = heard.slice(-12);
+    const n = h.length;
+    const maxScore = 1.8 * Math.min(n, 10);
+    const now = Date.now();
+    const lost = this.pos < 0 || now - this.lastAccept > 5000;
+    // finestra normal: una mica enrere, tota la pàgina actual i la següent
+    const curPage = this.pos >= 0 ? toks[this.pos].page : (toks[0] ? toks[0].page : 1);
+    const lo = Math.max(0, this.pos - 40);
+    const hi = Math.min(toks.length, Math.max(this.endOfPage(curPage + 1), this.pos + 400));
+    let r = this.align(h, lo, hi);
+    let conf = r ? Math.min(1, r.raw / maxScore) : 0;
+    let global = false;
+    // si fa estona que no el trobem, el busquem a tot el guió (amb més exigència)
+    if (lost && (!r || conf < this.tol.thr + 0.1)) {
+      const g = this.align(h, 0, toks.length);
+      const gc = g ? Math.min(1, g.raw / maxScore) : 0;
+      if (g && gc > conf) { r = g; conf = gc; global = true; }
+    }
+    if (!r) return null;
+    const need = global ? this.tol.thr + 0.12 : this.tol.thr;
+    const hitsNeed = global ? this.tol.minHits + 1 : this.tol.minHits;
+    const accepted = conf >= need && r.hits >= hitsNeed && (global || r.idx >= this.pos - 3 || conf >= this.tol.thr + 0.2);
+    if (accepted) { this.pos = r.idx; this.lastAccept = now; }
+    return { idx: r.idx, conf, accepted, hits: r.hits, global };
   }
 }
 
@@ -236,6 +272,7 @@ export class NativeSpeechEngine {
       else if (type === 'level') { if (this.onLevel) this.onLevel(+text); }
       else if (type === 'error') this.onStatus('error', msgs[text] || text);
       else if (type === 'warn') this.onStatus('warn', msgs[text] || text);
+      else if (type === 'info') this.onStatus('info', text);
     };
     window.RegidorNative.speechStart('ca-ES', !!preferOffline);
   }
