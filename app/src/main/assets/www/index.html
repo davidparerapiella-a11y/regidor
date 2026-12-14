@@ -149,6 +149,8 @@
         <select class="inp" id="st-tol"><option value="baixa">Baixa (text exacte)</option><option value="mitjana">Mitjana</option><option value="alta">Alta (improvisen molt)</option></select></label>
       <label class="row" id="st-offline-row" hidden>Prova primer sense connexió (paquet de català d’Android)<input type="checkbox" id="st-offline"></label>
       <label class="row">Passa la pàgina sol<input type="checkbox" id="st-autoturn"></label>
+      <label class="row">Passa-la abans d’acabar (paraules)<input class="inp" type="number" min="0" max="40" id="st-turnearly" style="max-width:90px"></label>
+      <label class="row">Compensa el retard de Whisper (avança el senyal mentre l’actor parla)<input type="checkbox" id="st-predict"></label>
       <label class="row">Si es perd molta estona, torna a manual (no recomanat)<input type="checkbox" id="st-fallback"></label>
       <label class="row">Segons parlant sense trobar-lo per marcar «Perdut»<input class="inp" type="number" min="3" max="60" id="st-lost" style="max-width:90px"></label>
       <label class="row">Avís de standby (paraules abans)<input class="inp" type="number" min="3" max="60" id="st-standby" style="max-width:90px"></label>
@@ -200,7 +202,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.8 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.9 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 

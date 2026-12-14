@@ -19,12 +19,15 @@ export class Sheet {
     this.hl = document.createElement('div');
     this.hl.className = 'hl';
     this.hl.hidden = true;
+    this.hlw = document.createElement('div');
+    this.hlw.className = 'hlw';
+    this.hlw.hidden = true;
     this.layer = document.createElement('div');
     this.layer.className = 'stk-layer';
     this.shade = document.createElement('div');
     this.shade.className = 'shade';
     this.shade.hidden = true;
-    this.el.append(this.canvas, this.hl, this.layer, this.shade);
+    this.el.append(this.canvas, this.hl, this.hlw, this.layer, this.shade);
     this.W = 0; this.H = 0; this.page = 0; this.src = null;
   }
 
@@ -91,10 +94,15 @@ export class Sheet {
     }
   }
 
-  setHighlight(y0, y1) {
-    if (y0 == null) { this.hl.hidden = true; return; }
+  // línia on som + subratllat fins a la paraula on és l'actor
+  setHighlight(y0, y1, xa, xb) {
+    if (y0 == null) { this.hl.hidden = true; this.hlw.hidden = true; return; }
+    const top = Math.round(y0 * this.H - 2), h = Math.round((y1 - y0) * this.H + 4);
+    if (this.hlKey !== top + ':' + h) { this.hlKey = top + ':' + h; this.hl.style.transform = `translateY(${top}px)`; this.hl.style.height = h + 'px'; }
     this.hl.hidden = false;
-    this.hl.style.top = (y0 * this.H - 2) + 'px';
-    this.hl.style.height = ((y1 - y0) * this.H + 4) + 'px';
+    if (xa == null || xb == null || !(xb > xa)) { this.hlw.hidden = true; return; }
+    this.hlw.hidden = false;
+    this.hlw.style.transform = `translate(${Math.round(xa * this.W)}px, ${top + h - 3}px)`;
+    this.hlw.style.width = Math.round((xb - xa) * this.W) + 'px';
   }
 }

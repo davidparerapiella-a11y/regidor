@@ -62,6 +62,12 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
 
     fun isRunning() = running
 
+    /** Carrega el model en segon pla (en entrar al live), perquè l'automàtic arrenqui a l'instant */
+    fun preload() {
+        if (recognizer != null || !ready(ctx)) return
+        Thread({ try { loadRecognizer(); emit("preloaded", "") } catch (t: Throwable) { emit("error", "whisper:" + (t.message ?: t.javaClass.simpleName)) } }, "regidor-whisper-load").start()
+    }
+
     fun start(deviceId: Int) {
         stop()
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { emit("error", "perm"); return }
@@ -123,10 +129,10 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 sileroVadModelConfig = SileroVadModelConfig(
                     model = File(dir(ctx), VAD).absolutePath,
                     threshold = 0.45f,
-                    minSilenceDuration = 0.35f,
+                    minSilenceDuration = 0.25f,
                     minSpeechDuration = 0.2f,
                     windowSize = 512,
-                    maxSpeechDuration = 8.0f,
+                    maxSpeechDuration = 20.0f,
                 ),
                 sampleRate = SR, numThreads = 1,
             ))
@@ -143,10 +149,11 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
             val n = 512
             val buf = ShortArray(n)
             val pre = ArrayDeque<FloatArray>()      // ~0,3 s abans que comenci la veu
-            val cur = ArrayList<FloatArray>()       // la frase que s'està dient ara
+            val cur = ArrayList<FloatArray>()       // el tros de frase que s'està dient ara
             var curLen = 0
             var lastPartial = 0
             var lastLevel = 0L
+            var wasSpeaking = false
             while (running && session.get() == my) {
                 val got = rec.read(buf, 0, n)
                 if (got <= 0) { Thread.sleep(10); continue }
@@ -156,30 +163,41 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 val now = System.currentTimeMillis()
                 if (now - lastLevel > 150) {
                     lastLevel = now
-                    val rms = Math.sqrt(e / got)
-                    emit("level", String.format(java.util.Locale.US, "%.2f", minOf(1.0, rms * 6)))
+                    emit("level", String.format(java.util.Locale.US, "%.2f", minOf(1.0, Math.sqrt(e / got) * 6)))
                 }
                 vad.acceptWaveform(f)
+                while (!vad.empty()) vad.pop()      // la segmentació la fem nosaltres
                 val speaking = vad.isSpeechDetected()
+                if (speaking != wasSpeaking) {
+                    wasSpeaking = speaking
+                    emit("vad", if (speaking) "1" else "0")
+                    if (!speaking && cur.isNotEmpty()) {
+                        // final de frase (fa ~0,25 s que hi ha silenci)
+                        submit(asr, join(cur), true, my, now - 250)
+                        cur.clear(); curLen = 0; lastPartial = 0
+                    }
+                }
                 if (speaking) {
                     if (cur.isEmpty()) { cur.addAll(pre); curLen = pre.sumOf { it.size } }
                     cur.add(f); curLen += got
+                    val fast = rtf < 0.4
+                    // Whisper necessita context: trossos de fins a 6 s (més curts entén molt pitjor)
+                    if (curLen >= SR * 6) {
+                        // tros llarg: el tallem en el moment més silenciós del darrer segon i mig (no partim una paraula)
+                        val k = cutPoint(cur)
+                        val head = ArrayList(cur.subList(0, k))
+                        val tailMs = (curLen - head.sumOf { it.size }) * 1000L / SR
+                        submit(asr, join(head), true, my, now - tailMs)
+                        val rest = ArrayList(cur.subList(k, cur.size))
+                        cur.clear(); cur.addAll(rest); curLen = rest.sumOf { it.size }; lastPartial = 0
+                    } else if (fast && curLen - lastPartial >= SR * 6 / 5 && pending.get() == 0) {
+                        // dispositiu ràpid: provisional cada ~1,2 s
+                        lastPartial = curLen
+                        submit(asr, join(cur), false, my, now)
+                    }
                 } else {
                     pre.addLast(f); while (pre.size > 10) pre.removeFirst()
                 }
-                while (!vad.empty()) {
-                    val seg = vad.front(); vad.pop()
-                    cur.clear(); curLen = 0; lastPartial = 0
-                    submit(asr, seg.samples, true, my)
-                }
-                // rèplica llarga: resultat provisional cada 2,5 s (només si el descodificador està lliure)
-                if (speaking && curLen - lastPartial >= SR * 5 / 2 && pending.get() == 0) {
-                    lastPartial = curLen
-                    val all = FloatArray(curLen); var o = 0
-                    for (c in cur) { System.arraycopy(c, 0, all, o, c.size); o += c.size }
-                    submit(asr, all, false, my)
-                }
-                if (curLen > SR * 25) { cur.clear(); curLen = 0; lastPartial = 0 }
             }
         } catch (t: Throwable) {
             emit("error", "whisper:" + (t.message ?: t.javaClass.simpleName))
@@ -191,7 +209,26 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
         }
     }
 
-    private fun submit(asr: OfflineRecognizer, samples: FloatArray, final: Boolean, my: Int) {
+    // velocitat mesurada: temps de càlcul / temps d'àudio (0,3 = va sobrat, 1 = no arriba)
+    @Volatile private var rtf = 0.3
+
+    private fun join(cs: List<FloatArray>): FloatArray {
+        val all = FloatArray(cs.sumOf { it.size }); var o = 0
+        for (c in cs) { System.arraycopy(c, 0, all, o, c.size); o += c.size }
+        return all
+    }
+
+    private fun cutPoint(cs: List<FloatArray>): Int {
+        var best = cs.size - 1; var be = Double.MAX_VALUE
+        for (k in maxOf(1, cs.size - 47) until cs.size) {
+            var e = 0.0; for (v in cs[k]) e += (v * v).toDouble()
+            e /= cs[k].size
+            if (e < be) { be = e; best = k }
+        }
+        return best + 1
+    }
+
+    private fun submit(asr: OfflineRecognizer, samples: FloatArray, final: Boolean, my: Int, audioEnd: Long) {
         if (samples.size < SR / 5) return
         pending.incrementAndGet()
         decoder.execute {
@@ -199,6 +236,10 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 if (session.get() != my) return@execute
                 // si anem molt endarrerits, els provisionals ja no serveixen
                 if (!final && pending.get() > 1) return@execute
+                // i un tros que fa estona que espera tampoc: millor saltar-lo que anar acumulant retard
+                if (final && pending.get() > 1 && System.currentTimeMillis() - audioEnd > 4000) {
+                    emit("skip", ""); return@execute
+                }
                 val t = System.currentTimeMillis()
                 val s = asr.createStream()
                 try { s.setOption("max_tokens_per_second", "12") } catch (e: Throwable) {}
@@ -208,7 +249,13 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 s.release()
                 if (session.get() != my) return@execute
                 val ms = System.currentTimeMillis() - t
-                if (text.isNotEmpty() && text.any { it.isLetter() }) emit(if (final) "final" else "partial", text)
+                val audioMs = samples.size * 1000.0 / SR
+                if (audioMs > 800) rtf = 0.7 * rtf + 0.3 * (ms / audioMs)
+                if (text.isNotEmpty() && text.any { it.isLetter() }) {
+                    // retard real: des que es va dir la darrera paraula fins ara
+                    emit("lag", (System.currentTimeMillis() - audioEnd).toString())
+                    emit(if (final) "final" else "partial", text)
+                }
                 emit("timing", "${samples.size * 1000L / SR}:$ms")
             } catch (t: Throwable) {
                 emit("error", "whisper:" + (t.message ?: t.javaClass.simpleName))

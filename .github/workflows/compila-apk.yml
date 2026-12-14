@@ -67,7 +67,7 @@ jobs:
       - name: Número de versió
         run: |
           echo "VCODE=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"
-          echo "VNAME=1.8.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "VNAME=1.9.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
       - name: Compila
         run: gradle :app:assembleRelease --no-daemon --stacktrace -PvCode=$VCODE -PvName=$VNAME
       - name: Canvia el nom

@@ -39,7 +39,7 @@ const S = {
 };
 
 const PREF_DEFAULTS = {
-  deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, autoFallback: false, lostSecs: 12, standbyWords: 12,
+  deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, turnEarly: 5, predict: true, autoFallback: false, lostSecs: 12, standbyWords: 12,
   micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, noiseFilter: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
 };
 
@@ -703,6 +703,8 @@ function bindEditUi() {
 let clockTimer, wakeLock;
 function enterLive() {
   show('live');
+  // el model de veu es va carregant mentre mires el guió: l'automàtic arrencarà a l'instant
+  if (useWhisper()) { try { const st = whisperStatus(); if (st && st.ready) window.RegidorNative.whisperPreload(); } catch (e) { /* res */ } }
   S.live.start = Date.now();
   S.live.qlabFired = new Set();
   S.live.following = true;
@@ -744,9 +746,9 @@ function layoutLive() {
 function decorateLive(sheet, n) {
   sheet.renderCues(cuesOn(n), { visible: new Set(S.prefs.visible), states: S.live.states });
   if (S.live.mode === 'auto' && S.live.follower && S.live.follower.pos >= 0) {
-    const tk = S.live.index.tokens[S.live.follower.pos];
+    const tk = S.live.index.tokens[Math.max(S.live.follower.pos, S.live.vpos ?? -1)];
     const L = tk && S.live.index.lines[tk.line];
-    if (L && L.page === n) sheet.setHighlight(L.y0, L.y1); else sheet.setHighlight(null);
+    if (L && L.page === n) sheet.setHighlight(L.y0, L.y1, L.x0, tk.x1 ?? tk.x); else sheet.setHighlight(null);
   } else sheet.setHighlight(null);
 }
 
@@ -764,6 +766,7 @@ function onLivePage(n, how) {
     if (S.live.follower) {
       // l'usuari ajuda: busquem primer en aquesta pàgina, sense sortir de l'automàtic
       S.live.follower.hintPage(n);
+      S.live.pred = null; S.live.vpos = -1; S.live.wantPage = 0;
       setTrack('search', `Buscant a la pàg. ${n}`);
       refreshCueStates(false);
     }
@@ -893,6 +896,7 @@ function startAuto() {
   S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
   S.live.fired = new Set(S.live.anchors.filter((a) => a.idx <= S.live.follower.pos).map((a) => a.cue.id));
   S.live.lastAccept = 0; S.live.lastHeardChange = 0; S.live.lost = false;
+  S.live.pred = null; S.live.vpos = -1; S.live.qlabWait = new Set(); S.live.rate = 3; S.live.speakTotal = 0; S.live.speakAtAccept = 0;
   S.live.paused = false; $('#la-pause').classList.remove('on'); $('#la-pause').lastChild.textContent = 'Pausa l’escolta';
   S.live.nowCue = null;
   refreshCueStates(false);
@@ -1018,6 +1022,8 @@ function onHeard(words, raw, burst) {
   const f = S.live.follower;
   if (!f) return;
   const res = f.match(words);
+  // ha arribat text que no és del guió (riures, soroll, improvisació): la predicció s'atura aquí
+  if (!burst && S.live.pred && (!res || !res.accepted)) S.live.pred.frozen = true;
   if (!res) return;
   $('#la-conf').style.width = Math.round(res.conf * 100) + '%';
   $('#la-pct').textContent = Math.round(res.conf * 100) + '%';
@@ -1028,27 +1034,104 @@ function onHeard(words, raw, burst) {
       if (res.global && S.live.track !== 'ok') toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
       S.live.lastAccept = now;
       setTrack('ok');
+      // velocitat de parla de l'actor (paraules/s), per preveure on és mentre Whisper encara transcriu
+      // (comptant només el temps que parla: les pauses no compten)
+      const P = S.live.pred;
+      const spk = S.live.speakTotal || 0;
+      if (P && P.base >= 0 && res.jump >= 3 && res.jump < 40) {
+        const ds = (spk - (S.live.speakAtAccept || 0)) / 1000;
+        if (ds > 1.5 && ds < 15) S.live.rate = Math.max(1.8, Math.min(4.5, 0.7 * (S.live.rate || 3) + 0.3 * (res.jump / ds)));
+      }
+      S.live.speakAtAccept = spk;
+      const lagMs = engine && engine.lagAt && now - engine.lagAt < 1500 ? engine.lastLag : 0;
+      // si segueix parlant, el retard de transcripció és text que ja ha dit i encara no hem sentit
+      S.live.pred = { base: f.pos, at: now, speakMs: engine && engine.speaking ? Math.min(lagMs, 4000) : 0, last: now };
     }
     onPos(f.pos);
   }
 }
 
-function onPos(pos) {
-  const tk = S.live.index.tokens[pos];
+// Posició «visual»: la confirmada + el que l'actor ha dit des de llavors (Whisper va 1-3 s endarrerit)
+function visualPos() {
+  const f = S.live.follower;
+  if (!f) return -1;
+  const conf = f.pos;
+  let v = conf;
+  const P = S.live.pred;
+  if (S.prefs.predict && P && P.base === conf && engine && engine instanceof WhisperEngine) {
+    // només el temps que Whisper encara no ha pogut transcriure (retard + marge): si continua sense confirmar,
+    // probablement no és text del guió (riures, soroll) i no seguim avançant
+    // fins al proper resultat de Whisper (frase de ≤6 s + el que triga a transcriure-la)
+    const maxMs = Math.min(10000, (engine.lastLag || 2500) + 6500);
+    const extra = Math.floor(((S.live.rate || 3) * Math.min(P.speakMs, maxMs)) / 1000);
+    v = conf + Math.min(extra, 22);
+    // no passem d'una acotació ni del final de la pàgina següent
+    const toks = S.live.index.tokens;
+    if (v >= toks.length) v = toks.length - 1;
+  }
+  // no fem enrere per petites correccions: esperem que la confirmada ens atrapi
+  const prev = S.live.vpos ?? -1;
+  if (v < prev && prev - conf <= 22 && prev >= conf) v = prev;
+  S.live.vpos = v;
+  return v;
+}
+
+function predictTick() {
+  if (S.live.mode !== 'auto' || !S.live.follower || S.live.paused || S.view !== 'live') return;
+  const P = S.live.pred;
+  const now = Date.now();
+  const dt = now - (S.live.tickAt || now); S.live.tickAt = now;
+  if (engine && engine.speaking && dt < 1000) S.live.speakTotal = (S.live.speakTotal || 0) + dt;
+  if (P) { if (engine && engine.speaking && !P.frozen) P.speakMs += now - P.last; P.last = now; }
+  if (engine && engine.lagAt && now - (S.live.lagShown || 0) > 1000 && S.live.heardAny) {
+    S.live.lagShown = now;
+    if (now - engine.lagAt < 10000) $('#la-state').textContent = `Escoltant (${S.live.engineName}) · retard ${(engine.lastLag / 1000).toFixed(1).replace('.', ',')} s`;
+  }
+  // un gir que no s'ha pogut fer (llibre ocupat): el tornem a intentar
+  if (S.live.wantPage && S.live.wantPage !== S.page && !book.busy && S.prefs.autoTurn && Math.abs(S.live.wantPage - S.page) <= 2) {
+    const w = S.live.wantPage; S.live.wantPage = 0; liveGo(w, 'auto');
+  }
+  const before = S.live.vpos;
+  const v = visualPos();
+  if (v !== before) onPos(S.live.follower.pos, true);
+}
+setInterval(predictTick, 150);
+
+function onPos(pos, predicted) {
+  const vp = predicted ? S.live.vpos : visualPos();
+  const tk = S.live.index.tokens[vp];
   if (!tk) return;
-  if (tk.page !== S.page && S.prefs.autoTurn && !book.busy) {
-    liveGo(tk.page, 'auto');
+  const toks = S.live.index.tokens;
+  let target = tk.page;
+  // passa la pàgina uns quants mots abans d'acabar-la (com faries tu)
+  if (target === S.page && S.prefs.autoTurn && S.prefs.turnEarly > 0 && S.page < S.work.pages) {
+    const end = S.live.follower.endOfPage(S.page);
+    if (end < toks.length && end - 1 - vp < S.prefs.turnEarly && end - 1 - vp >= 0 && Date.now() - S.live.lastAccept < 8000) target = toks[end].page;
+  }
+  // ja hem passat la pàgina per avançat: no tornem enrere mentre acaba les darreres paraules
+  if (target === S.page - 1 && S.prefs.turnEarly > 0) {
+    const endPrev = S.live.follower.endOfPage(target);
+    if (endPrev - 1 - vp < S.prefs.turnEarly + 4) target = S.page;
+  }
+  S.live.wantPage = target !== S.page && S.prefs.autoTurn ? target : 0;
+  if (target !== S.page && S.prefs.autoTurn && !book.busy) {
+    if (target === S.page + 1 || !predicted) liveGo(target, 'auto');
   } else {
     const L = S.live.index.lines[tk.line];
-    if (L && L.page === S.page) book.top.setHighlight(L.y0, L.y1);
+    if (L && L.page === S.page) book.top.setHighlight(L.y0, L.y1, L.x0, tk.x1 ?? tk.x);
   }
-  refreshCueStates(true, S.live.lastJump || 0);
+  refreshCueStates(true, predicted ? 0 : (S.live.lastJump || 0));
 }
 
 function refreshCueStates(fire, jump = 0) {
   const f = S.live.follower;
   if (!f) return;
-  const pos = f.pos;
+  // les cues segueixen la posició prevista (com el marcat) només si el seguiment és segur i recent;
+  // si fa estona que no es confirma res, com a molt 4 paraules per davant
+  const sure = S.live.track === 'ok' && Date.now() - S.live.lastAccept < 7000;
+  const pos = Math.max(f.pos, Math.min(S.live.vpos ?? -1, f.pos + (sure ? 22 : 4)));
+  // QLab: només amb la posició confirmada (la prevista només serveix per a la pantalla)
+  if (fire) for (const a of S.live.anchors) if (a.idx <= f.pos && S.live.fired.has(a.cue.id) && S.live.qlabWait && S.live.qlabWait.has(a.cue.id)) { S.live.qlabWait.delete(a.cue.id); sendQlab(a.cue); }
   // si d'un sol cop passem més d'un cue (salt de text), no els disparem: es marquen com a saltats
   const crossing = fire ? S.live.anchors.filter((a) => a.idx <= pos && !S.live.fired.has(a.cue.id)) : [];
   // (cues simultanis —mateixa línia— sí que es disparen junts)
@@ -1061,7 +1144,7 @@ function refreshCueStates(fire, jump = 0) {
     if (a.idx <= pos) {
       if (!S.live.fired.has(a.cue.id)) {
         S.live.fired.add(a.cue.id);
-        if (fire && !skipped) goCue(a.cue);
+        if (fire && !skipped) goCue(a.cue, a.idx > f.pos);
       }
       states.set(a.cue.id, 'done');
     } else {
@@ -1090,13 +1173,19 @@ function refreshCueStates(fire, jump = 0) {
   $('#la-now-d').textContent = active ? (S.live.nowCue.desc || '') : '';
 }
 
-function goCue(c) {
+function goCue(c, predicted) {
   const visible = S.prefs.visible.includes(c.type);
   if (visible) {
     S.live.nowCue = c; S.live.nowAt = Date.now();
     flashGo(c);
     if (navigator.vibrate) navigator.vibrate(120);
   }
+  if (predicted) { (S.live.qlabWait ||= new Set()).add(c.id); }
+  else sendQlab(c);
+  setTimeout(() => { if (S.live.follower) refreshCueStates(false); }, 6100);
+}
+
+function sendQlab(c) {
   if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnAuto && qlab.cueNumberFor(c) != null) {
     if (S.live.qlabFired.has(c.id)) {
       // ja enviat en aquesta funció: no el repetim
@@ -1108,7 +1197,6 @@ function goCue(c) {
       if (r) { S.live.qlabFired.add(c.id); toast(`→ QLab ${r}`, 1500); }
     }
   }
-  setTimeout(() => { if (S.live.follower) refreshCueStates(false); }, 6100);
 }
 
 function bindLiveUi() {
@@ -1346,7 +1434,7 @@ async function openSettings() {
   const p = S.prefs;
   $('#st-name').value = p.deviceName;
   $('#st-engine').value = p.engine; $('#st-tol').value = p.tolerance;
-  $('#st-autoturn').checked = p.autoTurn; $('#st-fallback').checked = p.autoFallback;
+  $('#st-autoturn').checked = p.autoTurn; $('#st-turnearly').value = p.turnEarly ?? 5; $('#st-predict').checked = p.predict !== false; $('#st-fallback').checked = p.autoFallback;
   $('#st-lost').value = p.lostSecs; $('#st-standby').value = p.standbyWords;
   await refreshMics();
   refreshModel();
@@ -1519,6 +1607,8 @@ function bindSettingsUi() {
   $('#st-wh-del').onclick = () => { if (confirm('Esborrar el model de veu Whisper? (es pot tornar a descarregar)')) window.RegidorNative.whisperDelete(); };
   $('#st-tol').onchange = (e) => { S.prefs.tolerance = e.target.value; savePrefs(); if (S.live.follower) S.live.follower.setTolerance(e.target.value); };
   $('#st-autoturn').onchange = (e) => { S.prefs.autoTurn = e.target.checked; savePrefs(); };
+  $('#st-turnearly').onchange = (e) => { S.prefs.turnEarly = Math.max(0, Math.min(40, +e.target.value || 0)); savePrefs(); };
+  $('#st-predict').onchange = (e) => { S.prefs.predict = e.target.checked; savePrefs(); };
   $('#st-fallback').onchange = (e) => { S.prefs.autoFallback = e.target.checked; savePrefs(); };
   $('#st-lost').onchange = (e) => { S.prefs.lostSecs = Math.max(3, +e.target.value || 8); savePrefs(); };
   $('#st-standby').onchange = (e) => { S.prefs.standbyWords = Math.max(3, +e.target.value || 12); savePrefs(); };

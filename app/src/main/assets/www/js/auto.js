@@ -7,7 +7,9 @@ export function normWords(s) {
     .replace(/l·l/g, 'll').replace(/·/g, '')
     .replace(/[’'`´]/g, ' ')
     .replace(/[^a-z0-9ñç]+/g, ' ')
-    .trim().split(/\s+/).filter(Boolean);
+    .trim().split(/\s+/).filter(Boolean)
+    // «per què» (com ho escriu sovint el reconeixedor) = «perquè»
+    .reduce((o, w) => { if (w === 'que' && o[o.length - 1] === 'per') o[o.length - 1] = 'perque'; else o.push(w); return o; }, []);
 }
 
 // Paraules buides (articles, preposicions...): no serveixen per saber on som
@@ -42,7 +44,7 @@ export function buildIndex(texts, pageCount) {
       if (depth > 0 && (depthLines >= 4 || isSpeakerWord(firstRaw))) depth = 0;
       depthLines = depth > 0 ? depthLines + 1 : 0;
       const li = lines.length;
-      const entry = { page: n, y0: L.y0, y1: L.y1, x1: L.x1, first: -1, last: -1, words: [] };
+      const entry = { page: n, y0: L.y0, y1: L.y1, x0: L.x0, x1: L.x1, first: -1, last: -1, words: [] };
       lines.push(entry);
       const words = L.words && L.words.length ? L.words : L.t.split(/\s+/).map((t) => ({ t, x0: L.x0, x1: L.x1 }));
       // noms de personatge a l'inici de la línia (com a màxim 3 paraules en majúscules, i només si hi ha text després)
@@ -64,7 +66,7 @@ export function buildIndex(texts, pageCount) {
         const x = (w.x0 + w.x1) / 2;
         for (const piece of normWords(raw)) {
           const ti = tokens.length;
-          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, line: li, x });
+          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, line: li, x, x1: w.x1 });
           if (entry.first < 0) entry.first = ti;
           entry.last = ti;
           entry.words.push(ti);
@@ -127,6 +129,8 @@ function sim(a, b, pa, pb) {
   if (a === b) return a.length <= 2 ? 1 : 2;
   if (pa && pa === pb) return a.length <= 2 ? 0.8 : 1.7;   // sona igual
   if (a.length <= 2 || b.length <= 2) return -1;
+  // una paraula dins l'altra («coneixeu» / «desconeixeu»)
+  if (a.length >= 5 && b.length >= 5 && (a.includes(b) || b.includes(a))) return 1.2;
   const s1 = 1 - lev(a, b) / Math.max(a.length, b.length);
   const s2 = pa && pb ? 1 - lev(pa, pb) / Math.max(pa.length, pb.length, 1) : 0;
   const sc = Math.max(s1, s2 * 0.97);
@@ -414,7 +418,7 @@ export function hasWhisper() {
 }
 // Whisper de vegades "al·lucina" i repeteix una frase o paraula: ho tallem
 export function cleanWhisper(t) {
-  let s = String(t || '').replace(/\[[^\]]*\]|\([^)]*música[^)]*\)|#+/gi, ' ').replace(/\s+/g, ' ').trim();
+  let s = String(t || '').replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪|#+/gi, ' ').replace(/\s+/g, ' ').trim();
   const w = s.split(' ');
   const out = [];
   for (let i = 0; i < w.length; i++) {
@@ -458,9 +462,11 @@ export class WhisperEngine {
           this.buf.pushFinal(t);
         }
         this.feed(normWords(t).length);
-      } else if (type === 'ready') this.onStatus('listening');
-      else if (type === 'loading') this.onStatus('loading', 'Carregant el model de veu… (uns segons)');
+      } else if (type === 'ready') { this.loading = false; this.onStatus('listening'); }
+      else if (type === 'loading') { this.loading = true; this.onStatus('loading', 'Carregant el model de veu… (uns segons)'); }
       else if (type === 'level') { if (this.onLevel) this.onLevel(+text); }
+      else if (type === 'vad') { this.speaking = text === '1'; this.vadAt = Date.now(); }
+      else if (type === 'lag') { this.lastLag = +text || 0; this.lagAt = Date.now(); }
       else if (type === 'timing') { const [a, ms] = text.split(':').map(Number); this.timings.push([a, ms]); if (this.timings.length > 30) this.timings.shift(); }
       else if (type === 'error') this.onStatus('error', msgs[text] || ('Whisper: ' + String(text).replace(/^whisper:/, '')));
     };
@@ -483,7 +489,8 @@ export class WhisperEngine {
     const a = t.reduce((x, y) => x + y[0], 0), ms = t.reduce((x, y) => x + y[1], 0);
     return a ? ms / a : 0;
   }
-  stalled() { return this.lastEvent && Date.now() - this.lastEvent > 8000; }
+  // (mentre carrega el model no hi ha senyal: no és cap penjada)
+  stalled() { return this.lastEvent && Date.now() - this.lastEvent > (this.loading ? 90000 : 8000); }
   stop() {
     try { window.RegidorNative.whisperStop(); } catch (e) { /* res */ }
     window.__regidorWhisper = null;

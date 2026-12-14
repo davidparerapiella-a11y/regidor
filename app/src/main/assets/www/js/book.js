@@ -73,7 +73,11 @@ export class Book {
     await this.cb.paint(this.top, n);
   }
 
-  get busy() { return !!this.state; }
+  get busy() {
+    // un gir encallat (p. ex. una pàgina que no s'ha pogut dibuixar) no pot bloquejar el llibre per sempre
+    if (this.state && this.state.mode === 'anim' && performance.now() - (this.state.t0 || 0) > 4000) { try { this.finish(true); } catch (e) { this.state = null; } }
+    return !!this.state;
+  }
 
   paintFlap() {
     const c = this.flapCanvas, ctx = c.getContext('2d');
@@ -144,7 +148,7 @@ export class Book {
     const n = p + dir;
     if (n < 1 || n > this.cb.count()) return false;
     const O = { x: this.W, y: corner === 'top' ? 0 : this.H };
-    this.state = { dir, O, P: null, target: n, from: p };
+    this.state = { dir, O, P: null, target: n, from: p, t0: performance.now() };
     this.flap.style.clipPath = 'polygon(0 0,0 0,0 0)';
     if (dir > 0) {
       this.setTurning(true);
@@ -205,8 +209,9 @@ export class Book {
       // un gir en marxa: el completem a l'instant
       await this.finish(this.state.mode === 'anim' ? true : false);
     }
-    const ok = await this.begin(dir, 'bottom');
-    if (!ok) return false;
+    let ok = false;
+    try { ok = await this.begin(dir, 'bottom'); } catch (e) { this.state = null; this.setTurning(false); console.warn('gir', e); return false; }
+    if (!ok || !this.state) return false;
     this.state.mode = 'anim';
     this.state.how = how;
     if (dir > 0) await this.animate(null, null, 720, true, 0, 1);

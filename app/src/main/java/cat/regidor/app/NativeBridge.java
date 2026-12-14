@@ -311,6 +311,12 @@ public class NativeBridge implements RecognitionListener {
     }
 
     @JavascriptInterface
+    public void whisperPreload() {
+        if (whisper == null) whisper = new WhisperEngine(act, (t, v) -> { emitW(t, v); return kotlin.Unit.INSTANCE; });
+        whisper.preload();
+    }
+
+    @JavascriptInterface
     public void whisperStop() {
         if (whisper != null) io.execute(() -> whisper.stop());
     }
