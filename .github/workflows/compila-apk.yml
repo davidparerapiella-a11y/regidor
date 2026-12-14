@@ -2,6 +2,8 @@ name: Compila l'APK de Regidor
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,3 +24,10 @@ jobs:
         with:
           name: Regidor-APK
           path: Regidor.apk
+      - name: Publica la versió
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep versionName app/build.gradle | sed "s/.*'\(.*\)'.*/\1/")
+          TAG="v${VER}-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" Regidor.apk --title "Regidor ${VER} (build ${GITHUB_RUN_NUMBER})" --notes "APK de Regidor. Descarrega Regidor.apk a la tauleta i instal·la-la." --latest
