@@ -169,3 +169,9 @@ video.scan{width:100%;max-height:50vh;border-radius:12px;background:#000;object-
   .next .big{font-size:18px}
   .now-card .v{font-size:24px}
 }
+
+.chip.pin{min-height:36px;color:var(--mu);flex:none}
+.chip.pin svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.chip.pin.on{background:#2A2112;border-color:var(--acc);color:var(--acc)}
+.chip.pin.on svg{fill:var(--acc)}
+.work.pinned{border-color:#4A3818}

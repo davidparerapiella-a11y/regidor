@@ -1,5 +1,5 @@
 // Service worker: tota l'app funciona sense connexió un cop instal·lada
-const VERSION = 'regidor-v1.3.0';
+const VERSION = 'regidor-v1.4.0';
 const MODEL_CACHE = 'regidor-models';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',

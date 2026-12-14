@@ -82,8 +82,48 @@ function show(view) {
 }
 
 // ---------------- biblioteca ----------------
+// Ordre de la biblioteca: primer les obres «De gira», després la resta; dins de cada grup, l'ordre que triï l'usuari
+function sortWorks(list) {
+  return list.sort((a, b) => (!!b.pinned - !!a.pinned) || ((a.order ?? 1e9) - (b.order ?? 1e9)) || ((b.updatedAt || 0) - (a.updatedAt || 0)));
+}
+
 async function loadWorks() {
-  S.works = (await db.all('works')).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const all = await db.all('works');
+  // obres antigues sense ordre: les ordenem per data, la més recent a dalt
+  if (all.some((w) => w.order === undefined)) {
+    all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    let i = 0;
+    for (const w of all) { if (w.order === undefined) { w.order = i; await db.put('works', w.id, w); } i++; }
+  }
+  S.works = sortWorks(all);
+  renderLib();
+}
+
+async function setWorkField(w, changes) {
+  Object.assign(w, changes);
+  const fresh = await db.get('works', w.id);
+  if (fresh) { Object.assign(fresh, changes); await db.put('works', w.id, fresh); }
+}
+
+async function togglePinned(w) {
+  // en canviar de grup, va al final del grup nou
+  const group = S.works.filter((x) => !!x.pinned === !w.pinned && x.id !== w.id);
+  const order = group.length ? Math.max(...group.map((x) => x.order ?? 0)) + 1 : 0;
+  await setWorkField(w, { pinned: !w.pinned, order });
+  S.works = sortWorks(S.works);
+  renderLib();
+  toast(w.pinned ? `«${w.title}» a «De gira»` : `«${w.title}» tret de «De gira»`, 1800);
+}
+
+async function moveWork(w, dir) {
+  const group = S.works.filter((x) => !!x.pinned === !!w.pinned);
+  const i = group.indexOf(w), j = i + dir;
+  if (j < 0 || j >= group.length) return;
+  // renumerem el grup i intercanviem
+  group.forEach((x, k) => { x.order = k; });
+  [group[i].order, group[j].order] = [group[j].order, group[i].order];
+  for (const x of group) await setWorkField(x, { order: x.order });
+  S.works = sortWorks(S.works);
   renderLib();
 }
 
@@ -96,26 +136,43 @@ function renderLib() {
   const list = $('#lib-list');
   list.replaceChildren();
   $('#lib-empty').hidden = S.works.length > 0;
-  for (const w of S.works) {
-    const st = workStatus(w);
-    const thumb = el('canvas', { width: 192, height: 272 });
-    const prog = el('div', { class: 'prog', hidden: st.cls !== 'wait' }, el('div', { style: `width:${Math.round(100 * (w.textPages || 0) / w.pages)}%` }));
-    const card = el('article', { class: 'work', 'data-id': w.id },
-      thumb,
-      el('div', { class: 'info' },
-        el('h3', {}, w.title),
-        el('div', { class: 'tags' },
-          el('span', { class: 'tag ' + (w.kind === 'scan' ? 'scan' : 'text') }, w.kind === 'scan' ? 'Escanejat · OCR' : 'PDF amb text'),
-          el('span', { class: 'tag ' + st.cls }, st.txt)),
-        el('div', { class: 'meta' }, `${w.pages} pàgines · ${w.cues.length} cues` + (w.lastPage > 1 ? ` · última pàg. ${w.lastPage}` : '')),
-        prog,
-        el('div', { class: 'acts' },
+  $('#lib-tools').hidden = S.works.length < 2;
+  $('#lib-sort').classList.toggle('pri', !!S.reorder);
+  $('#lib-sort').textContent = S.reorder ? 'Fet' : 'Ordena';
+  const pinned = S.works.filter((w) => w.pinned), rest = S.works.filter((w) => !w.pinned);
+  const section = (title, works) => {
+    if (!works.length) return;
+    if (pinned.length) list.append(el('div', { class: 'cap', style: 'margin:6px 2px 0' }, title));
+    works.forEach((w, idx) => list.append(workCard(w, idx, works.length)));
+  };
+  section('De gira', pinned);
+  section(pinned.length ? 'Altres obres' : '', rest);
+}
+
+function workCard(w, idx, count) {
+  const st = workStatus(w);
+  const thumb = el('canvas', { width: 192, height: 272 });
+  const prog = el('div', { class: 'prog', hidden: st.cls !== 'wait' }, el('div', { style: `width:${Math.round(100 * (w.textPages || 0) / w.pages)}%` }));
+  const pin = el('button', { class: 'chip pin' + (w.pinned ? ' on' : ''), 'aria-pressed': w.pinned ? 'true' : 'false', onclick: () => togglePinned(w) }, svgUse('i-pin'), 'De gira');
+  const card = el('article', { class: 'work' + (w.pinned ? ' pinned' : ''), 'data-id': w.id },
+    thumb,
+    el('div', { class: 'info' },
+      el('div', { style: 'display:flex;align-items:flex-start;gap:10px' }, el('h3', { style: 'flex:1' }, w.title), pin),
+      el('div', { class: 'tags' },
+        el('span', { class: 'tag ' + (w.kind === 'scan' ? 'scan' : 'text') }, w.kind === 'scan' ? 'Escanejat · OCR' : 'PDF amb text'),
+        el('span', { class: 'tag ' + st.cls }, st.txt)),
+      el('div', { class: 'meta' }, `${w.pages} pàgines · ${w.cues.length} cues` + (w.lastPage > 1 ? ` · última pàg. ${w.lastPage}` : '')),
+      prog,
+      S.reorder
+        ? el('div', { class: 'acts' },
+          el('button', { class: 'btn', disabled: idx === 0, 'aria-label': 'Puja', onclick: () => moveWork(w, -1) }, svgUse('i-upw'), 'Puja'),
+          el('button', { class: 'btn', disabled: idx === count - 1, 'aria-label': 'Baixa', onclick: () => moveWork(w, 1) }, svgUse('i-down'), 'Baixa'))
+        : el('div', { class: 'acts' },
           el('button', { class: 'btn', onclick: () => openWork(w.id, 'edit') }, 'Edita'),
           el('button', { class: 'btn pri', onclick: () => openWork(w.id, 'live') }, 'Live'),
           el('button', { class: 'ib', 'aria-label': 'Més opcions', onclick: () => workMenu(w) }, svgUse('i-more')))));
-    list.append(card);
-    drawThumb(w, thumb);
-  }
+  drawThumb(w, thumb);
+  return card;
 }
 
 function svgUse(id) {
@@ -183,6 +240,7 @@ async function importPdf(file, meta = null) {
   const w = {
     id, hash, title: meta ? meta.title : file.name.replace(/\.pdf$/i, ''), pages, aspect: size.h / size.w,
     kind: 'text', textPages: 0, cues: meta && meta.cues ? meta.cues : [], lastPage: 1, createdAt: Date.now(), updatedAt: Date.now(),
+    order: Math.min(0, ...S.works.filter((x) => !x.pinned).map((x) => x.order ?? 0)) - 1,
   };
   await db.put('pdfs', id, new Blob([bytes], { type: 'application/pdf' }));
   // text incrustat: pàgina a pàgina (la portada o el repartiment tenen poc text i no han de decidir res)
@@ -1291,6 +1349,7 @@ async function init() {
     const w = await importPdf(f);
     if (w) toast(w.kind === 'scan' ? 'Guió escanejat: llegint el text en segon pla (OCR).' : 'Guió importat.');
   };
+  $('#lib-sort').onclick = () => { S.reorder = !S.reorder; renderLib(); };
   bindEditUi(); bindLiveUi(); bindSyncUi(); bindSettingsUi();
   await loadWorks();
   runOcr();

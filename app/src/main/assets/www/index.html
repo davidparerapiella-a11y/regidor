@@ -30,6 +30,9 @@
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 4H6l4-4z"/><path d="M12 14v7"/></symbol>
+  <symbol id="i-upw" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
   <symbol id="i-logo" viewBox="0 0 24 24"><path d="M4 4h12l4 4v12H4z"/><path d="M8 10h8M8 14h5"/></symbol>
 </svg>
 
@@ -44,6 +47,10 @@
   </header>
   <div class="banner" id="upd-banner" hidden></div>
   <main class="lib-main">
+    <div id="lib-tools" style="display:flex;align-items:center;gap:10px" hidden>
+      <span class="hint" style="flex:1">Marca «De gira» per tenir-les sempre a dalt.</span>
+      <button class="btn sm" id="lib-sort">Ordena</button>
+    </div>
     <div id="lib-list" style="display:flex;flex-direction:column;gap:14px"></div>
     <div id="lib-empty" class="empty" hidden><b>Encara no hi ha cap guió</b>Importa el PDF de l’obra (generat o escanejat). Es desa només en aquest dispositiu.</div>
   </main>
@@ -179,7 +186,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.3 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.4 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 
