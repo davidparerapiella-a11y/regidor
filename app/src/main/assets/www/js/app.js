@@ -1433,7 +1433,12 @@ async function speechTest() {
   if (S.live.mode === 'auto') { toast('Atura primer el mode automàtic'); return; }
   out.hidden = false; out.textContent = 'Iniciant…';
   btn.textContent = 'Atura la prova';
-  const onWords = (w, raw) => { out.textContent = '✓ Sentit: ' + raw; };
+  const onWords = (w, raw) => {
+    let speed = '';
+    const k = testEngine && testEngine.slowness ? testEngine.slowness() : 0;
+    if (k) speed = k < 0.5 ? '\n⚡ Rapidesa: va sobrat' : k < 0.9 ? '\n⚡ Rapidesa: correcte' : '\n⚠ Rapidesa: aquest dispositiu va massa just per a Whisper';
+    out.textContent = '✓ Sentit: ' + raw + speed;
+  };
   const onStatus = (st, msg) => {
     if (st === 'listening' && !out.textContent.startsWith('✓')) out.textContent = 'Escoltant… parla en català a prop del dispositiu.';
     if (st === 'error' || st === 'warn' || st === 'loading') out.textContent = (st === 'loading' ? '' : '⚠ ') + msg;
