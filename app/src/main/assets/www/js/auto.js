@@ -292,15 +292,22 @@ export class VoskEngine {
     this.buf = new WordBuffer();
   }
   async start(deviceId) {
+    this.stopped = false;
     try {
-      this.onStatus('loading', 'Carregant el model de veu…');
+      this.onStatus('loading', VoskEngine.model ? 'Iniciant el micròfon…' : 'Carregant el model de veu… (la primera vegada pot trigar un minut)');
       if (!window.Vosk) await loadScript('lib/vosk.js');
-      if (!VoskEngine.model) VoskEngine.model = await window.Vosk.createModel(await modelUrl());
-      const model = VoskEngine.model;
+      if (!VoskEngine.modelP) {
+        VoskEngine.modelP = (async () => window.Vosk.createModel(await modelUrl()))();
+        VoskEngine.modelP.catch(() => { VoskEngine.modelP = null; });
+      }
+      const model = VoskEngine.model = await VoskEngine.modelP;
+      if (this.stopped) return;
       const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 };
       if (deviceId) audio.deviceId = { exact: deviceId };
       this.stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
+      if (this.stopped) { this.stream.getTracks().forEach((t) => t.stop()); return; }
       this.ctx = new AudioContext();
+      try { await this.ctx.resume(); } catch (er) { /* res */ }
       const rec = this.rec = new model.KaldiRecognizer(this.ctx.sampleRate);
       rec.on('result', (m) => { if (m.result && m.result.text) { this.buf.pushFinal(m.result.text); this.onWords(this.buf.last(10), this.buf.rawTail()); } });
       rec.on('partialresult', (m) => { const p = m.result && m.result.partial; if (p) { this.buf.setInterim(p); this.onWords(this.buf.last(10), this.buf.rawTail()); } });
@@ -317,10 +324,13 @@ export class VoskEngine {
       src.connect(node); node.connect(this.ctx.destination);
       this.onStatus('listening');
     } catch (e) {
-      this.onStatus('error', 'No s’ha pogut iniciar Vosk: ' + (e && e.message ? e.message : e));
+      if (this.stopped) return;
+      const m = e && e.name === 'NotAllowedError' ? 'Cal donar permís de micròfon a Regidor.' : e && e.name === 'OverconstrainedError' ? 'L’entrada d’àudio triada no està connectada. Tria-la de nou a Configuració.' : (e && e.message ? e.message : String(e));
+      this.onStatus('error', 'No s’ha pogut iniciar Vosk: ' + m);
     }
   }
   stop() {
+    this.stopped = true;
     try { this.node && this.node.disconnect(); } catch (e) { /* res */ }
     try { this.rec && this.rec.remove(); } catch (e) { /* res */ }
     try { this.stream && this.stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* res */ }

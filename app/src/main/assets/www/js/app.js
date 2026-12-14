@@ -1,6 +1,6 @@
 // Regidor — guió de teatre en directe
 import * as db from './db.js';
-import { openDoc, closeDoc, loadFromBytes, renderPage, extractText, pageSize } from './pdfdoc.js';
+import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, pageSize } from './pdfdoc.js';
 import { ocrCanvas } from './ocr.js';
 import { Sheet, CUE_TYPES, TYPE_KEYS, cueLabel } from './sheet.js';
 import { Book } from './book.js';
@@ -40,7 +40,7 @@ const S = {
 
 const PREF_DEFAULTS = {
   deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, autoFallback: true, lostSecs: 8, standbyWords: 12,
-  micId: '', preferOffline: false, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
+  micId: '', preferOffline: false, volumeKeys: false, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
 };
 
 const hub = new SyncHub();
@@ -182,11 +182,15 @@ function svgUse(id) {
 }
 
 async function drawThumb(w, canvas) {
+  const paint = (img) => { canvas.height = Math.round(canvas.width * img.height / img.width); canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height); };
   try {
+    if (w.thumb) { const img = new Image(); img.onload = () => paint(img); img.src = w.thumb; return; }
     const doc = await openDoc(w.id, () => getPdfBytes(w.id));
-    const src = await renderPage(doc, w.id, 1, 200);
-    canvas.height = Math.round(canvas.width * src.height / src.width);
-    canvas.getContext('2d').drawImage(src, 0, 0, canvas.width, canvas.height);
+    const src = await renderOnce(doc, 1, 200);
+    paint(src);
+    const url = src.toDataURL('image/jpeg', 0.7);
+    await setWorkField(w, { thumb: url });
+    if (!(S.work && S.work.id === w.id) && !S.ocr.running) closeDoc(w.id);
   } catch (e) { /* miniatura no disponible */ }
 }
 
@@ -196,34 +200,99 @@ async function getPdfBytes(id) {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-async function workMenu(w) {
-  const act = prompt(`«${w.title}»\n\nEscriu el número de l’opció:\n1 · Canvia el nom\n2 · Exporta els stickers (còpia)\n3 · Importa stickers d’una còpia\n4 · Esborra l’obra`, '');
-  if (act === '1') {
+function workMenu(w) {
+  const d = $('#dlg-work');
+  $('#wk-title').textContent = w.title;
+  const close = () => d.close();
+  $('#wk-rename').onclick = async () => {
+    close();
     const t = prompt('Nom de l’obra', w.title);
-    if (t && t.trim()) { w.title = t.trim(); await db.put('works', w.id, w); loadWorks(); }
-  } else if (act === '2') {
-    const json = JSON.stringify({ app: 'regidor', v: 1, title: w.title, hash: w.hash, pages: w.pages, cues: w.cues }, null, 1);
-    const fname = `${w.title.replace(/[^\w\- ]+/g, '')}_stickers.json`;
-    if (window.RegidorNative) { window.RegidorNative.saveFile(fname, json); return; }
-    const a = el('a', { href: URL.createObjectURL(new Blob([json], { type: 'application/json' })), download: fname });
-    document.body.append(a); a.click(); a.remove();
-  } else if (act === '3') {
-    const inp = el('input', { type: 'file', accept: '.json,application/json' });
-    inp.onchange = async () => {
-      try {
-        const data = JSON.parse(await inp.files[0].text());
-        if (!Array.isArray(data.cues)) throw new Error();
-        if (data.hash && data.hash !== w.hash && !confirm('Aquesta còpia és d’un PDF diferent. La importo igualment?')) return;
-        w.cues = data.cues; await db.put('works', w.id, w); loadWorks(); toast(`${w.cues.length} stickers importats`);
-      } catch (e) { toast('El fitxer no és una còpia vàlida'); }
-    };
-    inp.click();
-  } else if (act === '4') {
+    if (t && t.trim()) { await setWorkField(w, { title: t.trim() }); renderLib(); }
+  };
+  $('#wk-export').onclick = () => { close(); exportCues(w); };
+  $('#wk-backup').onclick = () => { close(); exportBackup(w); };
+  $('#wk-import').onclick = () => { close(); importCuesInto(w); };
+  $('#wk-delete').onclick = async () => {
+    close();
     if (!confirm(`Esborrar «${w.title}» i tots els seus stickers d’aquest dispositiu? No es pot desfer.`)) return;
     await closeDoc(w.id);
     await db.del('works', w.id); await db.del('pdfs', w.id); await db.delPrefix('texts', w.id + ':');
     loadWorks();
-  }
+  };
+  d.showModal();
+}
+
+function safeName(t) { return (t || 'guio').replace(/[^\w\- ]+/g, '').trim() || 'guio'; }
+
+function downloadBlob(name, blob) {
+  const a = el('a', { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function bytesToB64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+function exportCues(w) {
+  const json = JSON.stringify({ app: 'regidor', v: 1, title: w.title, hash: w.hash, pages: w.pages, cues: w.cues }, null, 1);
+  const fname = `${safeName(w.title)}_stickers.json`;
+  if (window.RegidorNative) { window.RegidorNative.saveFile(fname, json); return; }
+  downloadBlob(fname, new Blob([json], { type: 'application/json' }));
+}
+
+// Còpia completa: PDF + stickers en un sol fitxer .regidor (per passar-la a un altre dispositiu o guardar-la)
+async function exportBackup(w) {
+  try {
+    const { zipSync, strToU8 } = await import('../lib/fflate.mjs');
+    const pdf = await getPdfBytes(w.id);
+    const meta = { app: 'regidor', v: 1, title: w.title, hash: w.hash, pages: w.pages, cues: w.cues, pinned: !!w.pinned };
+    const zip = zipSync({ 'guio.pdf': [pdf, { level: 0 }], 'regidor.json': strToU8(JSON.stringify(meta)) });
+    const fname = `${safeName(w.title)}.regidor`;
+    if (window.RegidorNative && window.RegidorNative.saveBinary) { window.RegidorNative.saveBinary(fname, bytesToB64(zip)); return; }
+    downloadBlob(fname, new Blob([zip], { type: 'application/zip' }));
+  } catch (e) { toast('No s’ha pogut crear la còpia: ' + e.message); }
+}
+
+function importCuesInto(w) {
+  const inp = el('input', { type: 'file', accept: '.json,application/json' });
+  inp.onchange = async () => {
+    try {
+      const data = JSON.parse(await inp.files[0].text());
+      if (!Array.isArray(data.cues)) throw new Error();
+      if (data.hash && data.hash !== w.hash && !confirm('Aquesta còpia és d’un PDF diferent. La importo igualment?')) return;
+      await setWorkField(w, { cues: data.cues, updatedAt: Date.now() });
+      renderLib(); toast(`${w.cues.length} stickers importats`);
+    } catch (e) { toast('El fitxer no és una còpia vàlida'); }
+  };
+  inp.click();
+}
+
+// Obre un fitxer triat: PDF o còpia .regidor
+async function importAny(file) {
+  const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  const isZip = head[0] === 0x50 && head[1] === 0x4b;
+  if (!isZip) return importPdf(file);
+  try {
+    const { unzipSync, strFromU8 } = await import('../lib/fflate.mjs');
+    const files = unzipSync(new Uint8Array(await file.arrayBuffer()));
+    if (!files['guio.pdf'] || !files['regidor.json']) throw new Error('no és una còpia de Regidor');
+    const meta = JSON.parse(strFromU8(files['regidor.json']));
+    const pdfFile = new File([files['guio.pdf']], (meta.title || 'guio') + '.pdf', { type: 'application/pdf' });
+    const hash = await sha(files['guio.pdf']);
+    const existing = S.works.find((x) => x.hash === hash);
+    if (existing) {
+      if (!confirm(`«${existing.title}» ja és a la biblioteca. Vols substituir els seus stickers pels de la còpia (${(meta.cues || []).length})?`)) return existing;
+      await setWorkField(existing, { cues: meta.cues || [], updatedAt: Date.now() });
+      renderLib(); toast('Stickers actualitzats');
+      return existing;
+    }
+    const w = await importPdf(pdfFile, { title: meta.title, cues: meta.cues || [] });
+    if (w && meta.pinned) await togglePinned(w);
+    return w;
+  } catch (e) { toast('No s’ha pogut obrir la còpia: ' + e.message); return null; }
 }
 
 // ---------------- importació ----------------
@@ -238,7 +307,7 @@ async function importPdf(file, meta = null) {
   const size = await pageSize(doc, 1);
   const id = 'w' + uid();
   const w = {
-    id, hash, title: meta ? meta.title : file.name.replace(/\.pdf$/i, ''), pages, aspect: size.h / size.w,
+    id, hash, title: (meta && meta.title) || file.name.replace(/\.pdf$/i, ''), pages, aspect: size.h / size.w,
     kind: 'text', textPages: 0, cues: meta && meta.cues ? meta.cues : [], lastPage: 1, createdAt: Date.now(), updatedAt: Date.now(),
     order: Math.min(0, ...S.works.filter((x) => !x.pinned).map((x) => x.order ?? 0)) - 1,
   };
@@ -246,7 +315,9 @@ async function importPdf(file, meta = null) {
   // text incrustat: pàgina a pàgina (la portada o el repartiment tenen poc text i no han de decidir res)
   let withText = 0;
   for (let n = 1; n <= pages; n++) {
-    const lines = await extractText(doc, n);
+    if (pages > 20 && n % 10 === 0) toast(`Llegint el guió… ${n}/${pages} pàgines`, 4000);
+    let lines = [];
+    try { lines = await extractText(doc, n); } catch (e) { lines = []; }
     const chars = lines.reduce((a, l) => a + l.t.length, 0);
     if (chars >= 15) { await db.put('texts', `${id}:${n}`, lines); withText++; }
   }
@@ -276,12 +347,16 @@ async function runOcr() {
         while (S.view === 'live') await sleep(1500); // no molestem durant la funció
         const fresh = await db.get('works', w.id);
         if (!fresh) break;
-        // primer el text del PDF; només si no n'hi ha, OCR
-        let lines = await extractText(doc, n);
-        if (lines.reduce((a, l) => a + l.t.length, 0) < 15) {
-          const src = await renderPage(doc, w.id, n, 1700);
-          lines = await ocrCanvas(src);
-        }
+        // primer el text del PDF; només si no n'hi ha, OCR. Una pàgina que falli no atura les altres.
+        let lines = [];
+        try {
+          lines = await extractText(doc, n);
+          if (lines.reduce((a, l) => a + l.t.length, 0) < 15) {
+            const src = await renderOnce(doc, n, 1700);
+            lines = await ocrCanvas(src);
+            src.width = src.height = 0;
+          }
+        } catch (e) { console.warn('OCR pàg.', n, e); lines = []; }
         await db.put('texts', `${w.id}:${n}`, lines);
         fresh.textPages = Object.keys(await db.getPrefix('texts', w.id + ':')).length;
         await db.put('works', w.id, fresh);
@@ -371,7 +446,7 @@ function paintSheet(sheet, n, decorate) {
   const finish = (src) => { if (sheet.page !== n) return; sheet.draw(src, n); decorate && decorate(sheet, n); };
   if (ready.has(key)) { finish(ready.get(key)); return Promise.resolve(); }
   sheet.blank(n); decorate && decorate(sheet, n);
-  return renderPage(S.doc, w.id, n, px).then((src) => { ready.set(key, src); if (ready.size > 16) ready.delete(ready.keys().next().value); finish(src); }).catch(() => {});
+  return renderPage(S.doc, w.id, n, px).then((src) => { ready.set(key, src); if (ready.size > 6) ready.delete(ready.keys().next().value); finish(src); }).catch(() => {});
 }
 function preload(n, W) {
   const px = pxFor(W);
@@ -549,9 +624,40 @@ function updateRef() {
   const t = lineText(S.texts, c.page, c.y);
   const ref = $('#ce-ref');
   ref.replaceChildren();
+  if (duplicates().has(c.id)) ref.append(el('div', { class: 'warn' }, `⚠ Ja hi ha un altre ${cueLabel(c)} en aquesta obra.`));
   if (t) ref.append('Entra a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'));
   else ref.append(S.work.kind === 'scan' && S.work.textPages < S.work.pages ? 'El text d’aquesta pàgina encara s’està llegint (OCR).' : 'No hi ha text en aquesta posició: el mode automàtic farà servir la línia més propera.');
 }
+function duplicates() {
+  const seen = new Map(), dup = new Set();
+  for (const c of S.work.cues) {
+    const k = c.type + ' ' + String(c.num).trim();
+    if (seen.has(k)) { dup.add(c.id); dup.add(seen.get(k)); } else seen.set(k, c.id);
+  }
+  return dup;
+}
+
+let clFilter = null;
+function openCueList() {
+  const dup = duplicates();
+  const types = $('#cl-types');
+  types.replaceChildren(...[null, ...TYPE_KEYS].map((k) => {
+    const on = clFilter === k;
+    const b = el('button', { class: on ? 'on' : '', style: on ? `background:${k ? CUE_TYPES[k].color : '#ECEDEF'}` : '' }, k || 'Tots');
+    b.onclick = () => { clFilter = k; openCueList(); };
+    return b;
+  }));
+  const cues = S.work.cues.filter((c) => !clFilter || c.type === clFilter).sort((a, b) => (a.page - b.page) || (a.y - b.y));
+  const list = $('#cl-list');
+  if (!cues.length) list.replaceChildren(el('p', { class: 'hint' }, 'Encara no hi ha cues.'));
+  else list.replaceChildren(...cues.map((c) => el('button', { class: 'cue-row', onclick: () => { $('#dlg-cues').close(); editGo(c.page); openCueEditor(c.id); } },
+    el('span', { class: 'lbl', style: `background:${CUE_TYPES[c.type].color}` }, cueLabel(c)),
+    el('span', { class: 'd' }, c.desc || lineText(S.texts, c.page, c.y) || ''),
+    dup.has(c.id) ? el('span', { class: 'dup' }, 'repetit') : null,
+    el('span', { class: 'pg' }, `pàg. ${c.page}`))));
+  if (!$('#dlg-cues').open) $('#dlg-cues').showModal();
+}
+
 function closeCueEditor() {
   S.edit.selected = null;
   $('#ed-cue').hidden = true; $('#ed-hint').hidden = false;
@@ -563,6 +669,7 @@ function bindEditUi() {
   $('#ed-prev').onclick = () => editGo(S.page - 1);
   $('#ed-next').onclick = () => editGo(S.page + 1);
   $('#ed-page').onclick = () => { const n = parseInt(prompt(`Ves a la pàgina (1–${S.work.pages})`, S.page), 10); if (n) editGo(n); };
+  $('#ed-list').onclick = () => openCueList();
   $('#ed-undo').onclick = () => {
     const prev = S.edit.undo.pop();
     if (!prev) { toast('No hi ha res a desfer'); return; }
@@ -573,7 +680,7 @@ function bindEditUi() {
   $('#ce-num').oninput = (e) => {
     const c = S.work.cues.find((q) => q.id === S.edit.selected); if (!c) return;
     if (!numTimer) pushUndo();
-    c.num = e.target.value.trim(); saveWork(); decorateEdit(editSheet, S.page);
+    c.num = e.target.value.trim(); saveWork(); decorateEdit(editSheet, S.page); updateRef();
     clearTimeout(numTimer); numTimer = setTimeout(() => { numTimer = null; }, 1500);
   };
   $('#ce-desc').oninput = (e) => { const c = S.work.cues.find((q) => q.id === S.edit.selected); if (!c) return; c.desc = e.target.value; saveWork(); };
@@ -606,7 +713,13 @@ function enterLive() {
   clockTimer = setInterval(tickClock, 1000); tickClock();
   requestWake();
   broadcastState();
+  setVolumeKeys(true);
 }
+
+function setVolumeKeys(on) {
+  try { if (window.RegidorNative && window.RegidorNative.setVolumeKeys) window.RegidorNative.setVolumeKeys(!!(on && S.prefs.volumeKeys)); } catch (e) { /* res */ }
+}
+window.__regidorKey = (k) => { if (S.view === 'live' && book && !document.querySelector('dialog[open]')) book.turn(k === 'next' ? 1 : -1, 'key'); };
 
 function layoutLive() {
   const { W, H } = fit($('#lv-stage'), S.page);
@@ -694,6 +807,8 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 setInterval(() => { if (!wakeLock) requestWake(); }, 15000);
 
 function exitLive() {
+  clearTimeout(S.live.silentTimer);
+  setVolumeKeys(false);
   setMode('manual', true);
   setHidden(false);
   clearInterval(clockTimer);
@@ -875,10 +990,12 @@ function refreshCueStates(fire) {
 }
 
 function goCue(c) {
-  if (!S.prefs.visible.includes(c.type)) return;
-  S.live.nowCue = c; S.live.nowAt = Date.now();
-  flashGo(c);
-  if (navigator.vibrate) navigator.vibrate(120);
+  const visible = S.prefs.visible.includes(c.type);
+  if (visible) {
+    S.live.nowCue = c; S.live.nowAt = Date.now();
+    flashGo(c);
+    if (navigator.vibrate) navigator.vibrate(120);
+  }
   if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnAuto) {
     const r = qlab.fire(c);
     if (r) toast(`→ QLab ${r}`, 1500);
@@ -1139,6 +1256,8 @@ async function openSettings() {
   $('#ql-bridge-note').hidden = nat;
   $('#ql-native-note').hidden = !nat;
   $('#st-offline-row').hidden = !nat;
+  $('#st-volkeys-row').hidden = !nat;
+  $('#st-volkeys').checked = !!p.volumeKeys;
   $('#st-offline').checked = !!p.preferOffline;
   $('#st-engine').options[0].textContent = nat ? 'Android / Google (millor amb internet)' : 'Google (cal internet)';
   $('#ql-pass').value = q.passcode; $('#ql-auto').checked = q.fireOnAuto; $('#ql-long').checked = q.fireOnLongPress;
@@ -1263,6 +1382,7 @@ function bindSettingsUi() {
   $('#ql-host').onchange = (e) => { S.prefs.qlab.host = e.target.value.trim(); saveQlab(); };
   $('#ql-port').onchange = (e) => { if (isNative()) S.prefs.qlab.udpPort = +e.target.value || 53000; else S.prefs.qlab.port = +e.target.value || 53535; saveQlab(); };
   $('#st-offline').onchange = (e) => { S.prefs.preferOffline = e.target.checked; savePrefs(); };
+  $('#st-volkeys').onchange = (e) => { S.prefs.volumeKeys = e.target.checked; savePrefs(); };
   $('#ql-secure').onchange = (e) => { S.prefs.qlab.secure = e.target.checked; saveQlab(); };
   $('#ql-pass').onchange = (e) => { S.prefs.qlab.passcode = e.target.value; saveQlab(); };
   $('#ql-auto').onchange = (e) => { S.prefs.qlab.fireOnAuto = e.target.checked; saveQlab(); };
@@ -1346,7 +1466,7 @@ async function init() {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
     toast('Important el guió…', 8000);
-    const w = await importPdf(f);
+    const w = await importAny(f);
     if (w) toast(w.kind === 'scan' ? 'Guió escanejat: llegint el text en segon pla (OCR).' : 'Guió importat.');
   };
   $('#lib-sort').onclick = () => { S.reorder = !S.reorder; renderLib(); };
@@ -1375,7 +1495,7 @@ async function init() {
       const blob = await r.blob();
       if (window.RegidorNative) window.RegidorNative.clearIncoming();
       toast('Important el guió…', 8000);
-      const w = await importPdf(new File([blob], name || 'guio.pdf', { type: 'application/pdf' }));
+      const w = await importAny(new File([blob], name || 'guio.pdf', { type: 'application/pdf' }));
       if (w) toast('Guió importat: ' + w.title);
     } catch (e) { toast('No s’ha pogut obrir el PDF'); }
   };

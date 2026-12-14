@@ -5,7 +5,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('../lib/pdf.worker.min.mjs', im
 
 const docs = new Map();      // workId -> Promise<PDFDocumentProxy>
 const renders = new Map();   // key -> Promise<HTMLCanvasElement>
-const MAX_RENDERS = 14;
+const MAX_RENDERS = 6; // cada pàgina renderitzada pot ocupar >10 MB a la tauleta
 
 export function loadFromBytes(bytes) {
   // pdf.js es queda el buffer: li passem una còpia
@@ -61,6 +61,20 @@ export function renderPage(doc, id, n, pxW) {
   renders.set(key, p);
   while (renders.size > MAX_RENDERS) renders.delete(renders.keys().next().value);
   return p;
+}
+
+// Render puntual (OCR, miniatures): no es guarda a la memòria cau
+export async function renderOnce(doc, n, pxW) {
+  const page = await doc.getPage(n);
+  const v1 = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: pxW / v1.width });
+  const c = document.createElement('canvas');
+  c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+  const ctx = c.getContext('2d', { alpha: false });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  page.cleanup();
+  return c;
 }
 
 export function peekRender(id, n, pxW) {

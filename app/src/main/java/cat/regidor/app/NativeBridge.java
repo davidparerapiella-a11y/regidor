@@ -54,6 +54,8 @@ public class NativeBridge implements RecognitionListener {
             WifiManager wm = (WifiManager) a.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) { mlock = wm.createMulticastLock("regidor"); mlock.setReferenceCounted(false); mlock.acquire(); }
         } catch (Exception e) { /* res */ }
+        // si l'app es va tancar mentre escoltava, tornem el so
+        if (act.getSharedPreferences("regidor", Context.MODE_PRIVATE).getBoolean("muted", false)) mute(false);
     }
 
     void js(final String code) {
@@ -164,6 +166,11 @@ public class NativeBridge implements RecognitionListener {
     @JavascriptInterface
     public void toast(String msg) { act.toast(msg); }
 
+    volatile boolean volumeKeys = false;
+
+    @JavascriptInterface
+    public void setVolumeKeys(boolean on) { volumeKeys = on; }
+
     @JavascriptInterface
     public String pendingIncoming() {
         return act.incomingUri != null ? act.incomingName : "";
@@ -234,6 +241,32 @@ public class NativeBridge implements RecognitionListener {
         });
     }
 
+    @JavascriptInterface
+    public void saveBinary(final String name, final String b64) {
+        io.execute(() -> {
+            try {
+                byte[] bytes = Base64.decode(b64, Base64.NO_WRAP);
+                String where;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    cv.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+                    cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    Uri u = act.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    try (OutputStream os = act.getContentResolver().openOutputStream(u)) { os.write(bytes); }
+                    where = "Baixades/" + name;
+                } else {
+                    File f = new File(act.getExternalFilesDir(null), name);
+                    try (FileOutputStream os = new FileOutputStream(f)) { os.write(bytes); }
+                    where = f.getAbsolutePath();
+                }
+                act.toast("Còpia desada a " + where);
+            } catch (Exception e) {
+                act.toast("No s'ha pogut desar: " + e.getMessage());
+            }
+        });
+    }
+
     // ---------------- reconeixement de veu d'Android ----------------
     SpeechRecognizer sr;
     boolean listening;
@@ -296,6 +329,7 @@ public class NativeBridge implements RecognitionListener {
 
     void mute(boolean on) {
         // el reconeixedor fa "bip" cada cop que es reinicia: el silenciem mentre escolta
+        try { act.getSharedPreferences("regidor", Context.MODE_PRIVATE).edit().putBoolean("muted", on).apply(); } catch (Exception e) { /* res */ }
         try {
             AudioManager am = (AudioManager) act.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;

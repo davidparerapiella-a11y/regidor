@@ -30,6 +30,8 @@
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></symbol>
   <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 4H6l4-4z"/><path d="M12 14v7"/></symbol>
   <symbol id="i-upw" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
@@ -43,7 +45,7 @@
     <span class="grow"></span>
     <button class="ib" id="btn-sync" aria-label="Sincronització"><svg><use href="#i-wifi"/></svg><span class="badge" id="sync-count" hidden></span></button>
     <button class="ib" id="btn-settings" aria-label="Configuració"><svg><use href="#i-gear"/></svg></button>
-    <label class="btn pri"><svg><use href="#i-up"/></svg><span>Importa<span class="hide-sm"> un guió (PDF)</span></span><input type="file" id="file-pdf" accept="application/pdf,.pdf" hidden></label>
+    <label class="btn pri"><svg><use href="#i-up"/></svg><span>Importa<span class="hide-sm"> un guió (PDF)</span></span><input type="file" id="file-pdf" accept="application/pdf,.pdf,.regidor,application/zip" hidden></label>
   </header>
   <div class="banner" id="upd-banner" hidden></div>
   <main class="lib-main">
@@ -59,13 +61,14 @@
 <!-- ============ EDICIÓ ============ -->
 <section id="v-edit" class="view" hidden>
   <header class="bar">
-    <button class="ib" id="ed-back" aria-label="Torna a la biblioteca"><svg><use href="#i-back"/></svg></button>
+    <button class="ib" id="ed-back" aria-label="Torna a la biblioteca"><svg><use href="#i-home"/></svg></button>
     <div class="titles"><div id="ed-title"></div><div class="sub" id="ed-sub">Mode edició</div></div>
     <span class="grow"></span>
     <button class="ib" id="ed-prev" aria-label="Pàgina anterior"><svg><use href="#i-back"/></svg></button>
     <button class="pg-btn" id="ed-page" aria-label="Ves a la pàgina"></button>
     <button class="ib" id="ed-next" aria-label="Pàgina següent"><svg><use href="#i-next"/></svg></button>
     <span class="grow"></span>
+    <button class="ib" id="ed-list" aria-label="Llista de cues"><svg><use href="#i-list"/></svg></button>
     <button class="ib" id="ed-undo" aria-label="Desfés"><svg><use href="#i-undo"/></svg></button>
     <button class="btn pri" id="ed-live">Live</button>
   </header>
@@ -130,6 +133,7 @@
     <div class="card">
       <span class="cap">Aquest dispositiu</span>
       <label class="row">Nom<input class="inp" id="st-name" placeholder="Tauleta cabina"></label>
+      <label class="row" id="st-volkeys-row" hidden>Botons de volum passen pàgina al live (− endavant, + enrere)<input type="checkbox" id="st-volkeys"></label>
       <div class="row">Stickers que veig en aquest dispositiu<button class="btn sm" id="st-filter">Tria</button></div>
     </div>
     <div class="card">
@@ -219,6 +223,23 @@
     </div>
     <p class="hint">El principal passa les pàgines i els altres el segueixen. Si a un seguidor li falta el guió, el rep automàticament. Si es talla la Wi-Fi, cada dispositiu continua sol; per tornar a connectar cal tornar a emparellar.</p>
   </div>
+</div></dialog>
+
+<dialog id="dlg-work"><div class="dlg">
+  <div class="dlg-h"><h2 id="wk-title"></h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
+  <div class="dlg-b">
+    <button class="btn" id="wk-rename">Canvia el nom</button>
+    <button class="btn" id="wk-backup">Desa una còpia completa (PDF + stickers)</button>
+    <button class="btn" id="wk-export">Exporta només els stickers</button>
+    <button class="btn" id="wk-import">Importa stickers d’una còpia</button>
+    <button class="btn danger" id="wk-delete">Esborra l’obra</button>
+    <p class="hint">La còpia completa (.regidor) es pot obrir des de «Importa» en un altre dispositiu o després de reinstal·lar l’app.</p>
+  </div>
+</div></dialog>
+
+<dialog id="dlg-cues"><div class="dlg">
+  <div class="dlg-h"><h2>Cues de l’obra</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
+  <div class="dlg-b"><div class="filters" id="cl-types"></div><div id="cl-list"></div></div>
 </div></dialog>
 
 <dialog id="dlg-filter"><div class="dlg">

@@ -159,6 +159,7 @@ video.scan{width:100%;max-height:50vh;border-radius:12px;background:#000;object-
   .palette button{min-height:52px;font-size:10.5px}
   .auto-grid{grid-template-columns:1fr}
   .titles{display:none}
+  .bar .ib{width:40px}
   #v-edit .bar .grow{display:none}
   #v-edit .bar{justify-content:space-between}
   .seg button{padding:0 8px;font-size:12.5px}
@@ -175,3 +176,10 @@ video.scan{width:100%;max-height:50vh;border-radius:12px;background:#000;object-
 .chip.pin.on{background:#2A2112;border-color:var(--acc);color:var(--acc)}
 .chip.pin.on svg{fill:var(--acc)}
 .work.pinned{border-color:#4A3818}
+
+.cue-row{display:flex;align-items:center;gap:10px;min-height:48px;border-top:1px solid #20232A;cursor:pointer;width:100%;background:none;border-left:0;border-right:0;border-bottom:0;color:var(--tx);text-align:left;padding:4px 2px;font:inherit}
+.cue-row .lbl{padding:4px 7px;border-radius:4px;color:#141414;font-weight:800;font-size:12px;min-width:56px;text-align:center}
+.cue-row .d{flex:1;min-width:0;color:var(--mu);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cue-row .pg{color:var(--mu);font-size:12.5px}
+.cue-row .dup{color:#FF8A8A;font-size:12px;font-weight:700}
+.warn{color:#FFB4A0}

@@ -308,6 +308,20 @@ public class MainActivity extends Activity {
         if (bridge != null) bridge.onResume();
     }
 
+    // Botons de volum com a passa-pàgines (opcional, només al live)
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        int code = event.getKeyCode();
+        if (bridge != null && bridge.volumeKeys && (code == android.view.KeyEvent.KEYCODE_VOLUME_DOWN || code == android.view.KeyEvent.KEYCODE_VOLUME_UP)) {
+            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                String k = code == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ? "next" : "prev";
+                web.evaluateJavascript("window.__regidorKey && window.__regidorKey('" + k + "')", null);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
