@@ -1,6 +1,10 @@
 package cat.regidor.app;
 
+import android.app.DownloadManager;
 import android.content.ContentValues;
+import android.content.pm.PackageInfo;
+import android.database.Cursor;
+import android.provider.Settings;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
@@ -58,7 +62,103 @@ public class NativeBridge implements RecognitionListener {
 
     @JavascriptInterface
     public String info() {
-        return "{\"platform\":\"android\",\"sdk\":" + Build.VERSION.SDK_INT + ",\"app\":\"1.3.0\"}";
+        long code = 0;
+        String name = "";
+        try {
+            PackageInfo pi = act.getPackageManager().getPackageInfo(act.getPackageName(), 0);
+            code = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+            name = pi.versionName;
+        } catch (Exception e) { /* res */ }
+        try {
+            JSONObject o = new JSONObject();
+            o.put("platform", "android");
+            o.put("sdk", Build.VERSION.SDK_INT);
+            o.put("versionCode", code);
+            o.put("versionName", name);
+            return o.toString();
+        } catch (Exception e) { return "{}"; }
+    }
+
+    // ---------------- actualitzacions ----------------
+    long downloadId = -1;
+    Uri pendingInstall;
+
+    void upd(String type, String val) {
+        js("window.__regidorUpdate && window.__regidorUpdate(" + JSONObject.quote(type) + "," + JSONObject.quote(val) + ")");
+    }
+
+    @JavascriptInterface
+    public void downloadUpdate(final String url) {
+        ui.post(() -> {
+            try {
+                DownloadManager dm = (DownloadManager) act.getSystemService(Context.DOWNLOAD_SERVICE);
+                File old = new File(act.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Regidor-update.apk");
+                if (old.exists()) old.delete();
+                DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+                r.setTitle("Regidor: actualització");
+                r.setMimeType("application/vnd.android.package-archive");
+                r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE);
+                r.setDestinationInExternalFilesDir(act, Environment.DIRECTORY_DOWNLOADS, "Regidor-update.apk");
+                downloadId = dm.enqueue(r);
+                poll(dm);
+            } catch (Exception e) {
+                upd("error", String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
+    void poll(final DownloadManager dm) {
+        ui.postDelayed(() -> {
+            if (downloadId < 0) return;
+            try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(downloadId))) {
+                if (c == null || !c.moveToFirst()) { upd("error", "descàrrega cancel·lada"); return; }
+                int st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                long done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                long total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                if (st == DownloadManager.STATUS_SUCCESSFUL) {
+                    pendingInstall = dm.getUriForDownloadedFile(downloadId);
+                    downloadId = -1;
+                    upd("downloaded", "");
+                    install();
+                } else if (st == DownloadManager.STATUS_FAILED) {
+                    downloadId = -1;
+                    upd("error", "la descàrrega ha fallat (" + c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)) + ")");
+                } else {
+                    if (total > 0) upd("progress", String.valueOf(Math.round(100.0 * done / total)));
+                    poll(dm);
+                }
+            } catch (Exception e) {
+                upd("error", String.valueOf(e.getMessage()));
+            }
+        }, 500);
+    }
+
+    @JavascriptInterface
+    public void installPending() { ui.post(this::install); }
+
+    void install() {
+        if (pendingInstall == null) return;
+        if (Build.VERSION.SDK_INT >= 26 && !act.getPackageManager().canRequestPackageInstalls()) {
+            upd("perm", "");
+            try {
+                act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + act.getPackageName())));
+            } catch (Exception e) { /* res */ }
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(pendingInstall, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            act.startActivity(i);
+            upd("installing", "");
+        } catch (Exception e) {
+            upd("error", String.valueOf(e.getMessage()));
+        }
+    }
+
+    // quan l'usuari torna dels ajustos amb el permís donat, continuem la instal·lació
+    void onResume() {
+        if (pendingInstall != null && (Build.VERSION.SDK_INT < 26 || act.getPackageManager().canRequestPackageInstalls())) install();
     }
 
     @JavascriptInterface

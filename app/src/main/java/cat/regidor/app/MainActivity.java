@@ -304,6 +304,7 @@ public class MainActivity extends Activity {
         super.onResume();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         immersive();
+        if (bridge != null) bridge.onResume();
     }
 
     @SuppressWarnings("deprecation")

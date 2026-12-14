@@ -8,13 +8,14 @@ android {
         applicationId 'cat.regidor.app'
         minSdk 24
         targetSdk 34
-        versionCode 4
-        versionName '1.3.0'
+        // a GitHub, cada compilació té un número nou (així l'app sap que hi ha una versió més nova)
+        versionCode Integer.parseInt((project.findProperty('vCode') ?: '4').toString())
+        versionName((project.findProperty('vName') ?: '1.3.0').toString())
     }
 
     signingConfigs {
         release {
-            storeFile file('../regidor.keystore')
+            storeFile file(System.getenv('REGIDOR_KEYSTORE_FILE') ?: '../regidor.keystore')
             storePassword 'regidor-2026'
             keyAlias 'regidor'
             keyPassword 'regidor-2026'
@@ -32,7 +33,7 @@ android {
     }
 
     androidResources {
-        noCompress 'gz', 'wasm', 'pdf', 'png'
+        noCompress 'gz', 'wasm', 'pdf', 'png', 'tar.gz'
     }
 
     compileOptions {

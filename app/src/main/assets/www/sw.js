@@ -3,7 +3,7 @@ const VERSION = 'regidor-v1.3.0';
 const MODEL_CACHE = 'regidor-models';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
-  'js/app.js', 'js/db.js', 'js/pdfdoc.js', 'js/ocr.js', 'js/sheet.js', 'js/book.js', 'js/auto.js', 'js/sync.js', 'js/qlab.js',
+  'js/app.js', 'js/db.js', 'js/pdfdoc.js', 'js/ocr.js', 'js/sheet.js', 'js/book.js', 'js/auto.js', 'js/sync.js', 'js/qlab.js', 'js/update.js',
   'lib/pdf.min.mjs', 'lib/pdf.worker.min.mjs', 'lib/fflate.mjs', 'lib/qrcode.js', 'lib/jsQR.js', 'lib/vosk.js',
   'lib/tesseract/tesseract.min.js', 'lib/tesseract/worker.min.js',
   'lib/tesseract/core/tesseract-core-lstm.wasm.js', 'lib/tesseract/core/tesseract-core-simd-lstm.wasm.js', 'lib/tesseract/core/tesseract-core-relaxedsimd-lstm.wasm.js',
@@ -25,7 +25,8 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
   if (url.pathname.endsWith('/models/vosk-ca.tar.gz')) {
-    e.respondWith(caches.open(MODEL_CACHE).then((c) => c.match(req.url)).then((r) => r || new Response('', { status: 404 })));
+    // primer el model carregat per l'usuari; si no n'hi ha, el que porta l'app instal·lada
+    e.respondWith(caches.open(MODEL_CACHE).then((c) => c.match(req.url)).then((r) => r || fetch(req)));
     return;
   }
   e.respondWith(

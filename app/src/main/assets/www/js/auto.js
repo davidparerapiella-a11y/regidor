@@ -341,13 +341,23 @@ export function loadScript(src) {
 const MODEL_CACHE = 'regidor-models';
 export function modelAbsUrl() { return new URL(VOSK_MODEL_PATH, document.baseURI).href; }
 
-export async function hasModel() {
+export async function hasUserModel() {
   try { const c = await caches.open(MODEL_CACHE); return !!(await c.match(modelAbsUrl())); } catch (e) { return false; }
 }
+// model inclòs dins l'app (APK)
+let bundled = null;
+export async function hasBundledModel() {
+  if (bundled === null) {
+    try { const r = await fetch(VOSK_MODEL_PATH, { method: 'HEAD', cache: 'no-store' }); bundled = r.ok && +(r.headers.get('content-length') || 1) > 0; } catch (e) { bundled = false; }
+  }
+  return bundled;
+}
+export async function hasModel() { return (await hasUserModel()) || (await hasBundledModel()); }
 
 async function modelUrl() {
   // si el service worker està actiu, el serveix des de la memòria cau amb una URL fixa
   if (navigator.serviceWorker && navigator.serviceWorker.controller) return modelAbsUrl();
+  if (!(await hasUserModel()) && (await hasBundledModel())) return modelAbsUrl();
   const c = await caches.open(MODEL_CACHE);
   const r = await c.match(modelAbsUrl());
   if (!r) throw new Error('Falta el model de català');

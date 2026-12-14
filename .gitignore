@@ -4,3 +4,6 @@ app/build/
 local.properties
 *.iml
 .idea/
+regidor.keystore
+*.keystore
+app/src/main/assets/www/models/

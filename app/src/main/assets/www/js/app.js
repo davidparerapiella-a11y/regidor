@@ -4,9 +4,10 @@ import { openDoc, closeDoc, loadFromBytes, renderPage, extractText, pageSize } f
 import { ocrCanvas } from './ocr.js';
 import { Sheet, CUE_TYPES, TYPE_KEYS, cueLabel } from './sheet.js';
 import { Book } from './book.js';
-import { buildIndex, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, hasNativeSpeech, hasModel, importModel, deleteModel } from './auto.js';
+import { buildIndex, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
 import { SyncHub, qrSvg, QrScanner } from './sync.js';
 import { QLab, QLAB_DEFAULTS, isNative } from './qlab.js';
+import { appInfo, checkUpdate, startDownload } from './update.js';
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -1095,6 +1096,8 @@ async function openSettings() {
     grid.append(el('span', { class: 'sw-type', style: `background:${CUE_TYPES[k].color}` }, k), tpl, cb);
   }
   qlabStatusUi();
+  $('#st-upd-go').hidden = !(updateInfo && updateInfo.available);
+  settingsUpdateUi(false);
   $('#dlg-settings').showModal();
 }
 
@@ -1141,7 +1144,7 @@ async function speechTest() {
   btn.textContent = 'Atura la prova';
   const onWords = (w, raw) => { out.textContent = '✓ Sentit: ' + raw; };
   const onStatus = (st, msg) => {
-    if (st === 'listening' && out.textContent.startsWith('Iniciant')) out.textContent = 'Escoltant… parla en català a prop del dispositiu.';
+    if (st === 'listening' && !out.textContent.startsWith('✓')) out.textContent = 'Escoltant… parla en català a prop del dispositiu.';
     if (st === 'error' || st === 'warn' || st === 'loading') out.textContent = (st === 'loading' ? '' : '⚠ ') + msg;
     if (st === 'info' && !out.textContent.startsWith('✓')) {
       const why = { 6: 'no ha detectat veu', 7: 'ha sentit so però no ha entès paraules', 11: 'el servei de veu s’ha desconnectat' }[msg] || 'codi ' + msg;
@@ -1162,9 +1165,9 @@ async function speechTest() {
 }
 
 async function refreshModel() {
-  const ok = await hasModel();
-  $('#st-model').textContent = ok ? '✓ Model de català instal·lat' : 'No instal·lat';
-  $('#st-model-del').hidden = !ok;
+  const user = await hasUserModel(), inc = await hasBundledModel();
+  $('#st-model').textContent = user ? '✓ Model de català carregat' : inc ? '✓ Model de català inclòs a l’app' : 'No instal·lat';
+  $('#st-model-del').hidden = !user;
 }
 
 function qlabStatusUi() {
@@ -1207,6 +1210,8 @@ function bindSettingsUi() {
   $('#ql-auto').onchange = (e) => { S.prefs.qlab.fireOnAuto = e.target.checked; saveQlab(); };
   $('#ql-long').onchange = (e) => { S.prefs.qlab.fireOnLongPress = e.target.checked; saveQlab(); };
   $('#st-filter').onclick = () => openFilter();
+  $('#st-upd-check').onclick = () => settingsUpdateUi(true);
+  $('#st-upd-go').onclick = () => { $('#dlg-settings').close(); doUpdate(); };
   $('#st-sr-test').onclick = () => speechTest();
   $('#ql-test').onclick = () => { if (qlab.test()) toast('Missatge de prova enviat a QLab'); else toast('El pont no està connectat'); };
   $('#dlg-settings').addEventListener('close', () => { if (meterStream) micTest(); if (testEngine) speechTest(); });
@@ -1216,10 +1221,66 @@ function bindSettingsUi() {
   void P;
 }
 
+// ---------------- ACTUALITZACIONS ----------------
+let updateInfo = null;
+async function autoCheckUpdate(force = false) {
+  if (!window.RegidorNative || !window.RegidorNative.downloadUpdate) return null;
+  const last = await db.getPref('updCheck', 0);
+  if (!force && Date.now() - last < 3 * 3600 * 1000 && !updateInfo) return null;
+  try {
+    const u = await checkUpdate();
+    await db.setPref('updCheck', Date.now());
+    updateInfo = u;
+    renderUpdateBanner();
+    return u;
+  } catch (e) { return { error: 'Sense connexió' }; }
+}
+
+function renderUpdateBanner() {
+  const b = $('#upd-banner');
+  if (!b) return;
+  const u = updateInfo;
+  if (!u || !u.available) { b.hidden = true; return; }
+  b.hidden = false;
+  b.replaceChildren(
+    el('div', { style: 'flex:1;min-width:0' }, el('b', {}, `Nova versió ${u.name}`), el('div', { class: 'hint', style: 'color:#CFE3FF' }, (u.notes || '').split('\n')[0].slice(0, 120))),
+    el('button', { class: 'btn pri sm', id: 'upd-go', onclick: () => doUpdate() }, 'Actualitza'));
+}
+
+function doUpdate() {
+  const u = updateInfo;
+  if (!u || !u.url) return;
+  if (S.view === 'live') { toast('Acaba la funció abans d’actualitzar.'); return; }
+  const btn = $('#upd-go');
+  if (btn) { btn.disabled = true; btn.textContent = 'Descarregant…'; }
+  startDownload(u.url, (type, val) => {
+    const b2 = $('#upd-go');
+    if (type === 'progress' && b2) b2.textContent = `Descarregant ${val} %`;
+    if (type === 'downloaded' && b2) b2.textContent = 'Instal·lant…';
+    if (type === 'perm') { toast('Permet «Instal·lar aplicacions desconegudes» per a Regidor i torna a l’app: la instal·lació continuarà sola.', 7000); if (b2) b2.textContent = 'Esperant permís…'; }
+    if (type === 'installing' && b2) { b2.disabled = false; b2.textContent = 'Actualitza'; }
+    if (type === 'error') { toast('No s’ha pogut actualitzar: ' + val, 6000); if (b2) { b2.disabled = false; b2.textContent = 'Torna-ho a provar'; } }
+  });
+}
+
+async function settingsUpdateUi(force) {
+  const box = $('#st-upd');
+  const info = appInfo();
+  if (!info) { $('#st-upd-card').hidden = true; return; }
+  $('#st-upd-card').hidden = false;
+  box.textContent = `Versió instal·lada: ${info.versionName}` + (force ? ' · comprovant…' : '');
+  if (!force) return;
+  const u = await autoCheckUpdate(true);
+  if (!u || u.error) box.textContent = `Versió instal·lada: ${info.versionName} · ${u ? u.error : 'no s’ha pogut comprovar'}`;
+  else if (u.available) { box.textContent = `Versió instal·lada: ${info.versionName} · hi ha la ${u.name}`; $('#st-upd-go').hidden = false; }
+  else box.textContent = `Versió instal·lada: ${info.versionName} · és la més nova ✓`;
+}
+
 // ---------------- inici ----------------
 async function init() {
   const saved = await db.getPref('prefs', {});
   S.prefs = { ...structuredClone(PREF_DEFAULTS), ...saved, qlab: { ...structuredClone(QLAB_DEFAULTS), ...(saved.qlab || {}), types: { ...structuredClone(QLAB_DEFAULTS.types), ...((saved.qlab || {}).types || {}) } } };
+  if (!saved.engine && (await hasBundledModel())) { S.prefs.engine = 'vosk'; savePrefs(); }
   hub.name = S.prefs.deviceName || 'Dispositiu';
   qlab.configure(S.prefs.qlab);
   document.querySelectorAll('dialog [data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
@@ -1234,6 +1295,8 @@ async function init() {
   await loadWorks();
   runOcr();
   requestWake();
+  setTimeout(() => { if (S.view !== 'live') autoCheckUpdate(); }, 4000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.view === 'lib') autoCheckUpdate(); });
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* res */ }
   window.__regidorBack = () => {

@@ -1,6 +1,7 @@
 name: Compila l'APK de Regidor
 on:
   push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -16,8 +17,26 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Clau de signatura (secret)
+        env:
+          KS: ${{ secrets.REGIDOR_KEYSTORE }}
+        run: |
+          if [ -z "$KS" ]; then echo "::error::Falta el secret REGIDOR_KEYSTORE (Settings > Secrets and variables > Actions)"; exit 1; fi
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/regidor.keystore"
+          echo "REGIDOR_KEYSTORE_FILE=$RUNNER_TEMP/regidor.keystore" >> "$GITHUB_ENV"
+      - name: Model de veu en català (Vosk, inclòs a l'app)
+        run: |
+          mkdir -p app/src/main/assets/www/models /tmp/vm
+          curl -fsSL --retry 3 -o /tmp/vm/m.zip https://alphacephei.com/vosk/models/vosk-model-small-ca-0.4.zip
+          (cd /tmp/vm && unzip -q m.zip)
+          tar -C /tmp/vm -czf app/src/main/assets/www/models/vosk-ca.tar.gz vosk-model-small-ca-0.4
+          ls -la app/src/main/assets/www/models
+      - name: Número de versió
+        run: |
+          echo "VCODE=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"
+          echo "VNAME=1.3.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
       - name: Compila
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+        run: gradle :app:assembleRelease --no-daemon --stacktrace -PvCode=$VCODE -PvName=$VNAME
       - name: Canvia el nom
         run: cp app/build/outputs/apk/release/app-release.apk Regidor.apk
       - uses: actions/upload-artifact@v4
@@ -28,6 +47,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VER=$(grep versionName app/build.gradle | sed "s/.*'\(.*\)'.*/\1/")
-          TAG="v${VER}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" Regidor.apk --title "Regidor ${VER} (build ${GITHUB_RUN_NUMBER})" --notes "APK de Regidor. Descarrega Regidor.apk a la tauleta i instal·la-la." --latest
+          git log -1 --pretty=%B > notes.txt
+          gh release create "v${VNAME}-c${VCODE}" Regidor.apk --title "Regidor ${VNAME}" --notes-file notes.txt --latest
