@@ -58,7 +58,7 @@ public class NativeBridge implements RecognitionListener {
 
     @JavascriptInterface
     public String info() {
-        return "{\"platform\":\"android\",\"sdk\":" + Build.VERSION.SDK_INT + ",\"app\":\"1.2.0\"}";
+        return "{\"platform\":\"android\",\"sdk\":" + Build.VERSION.SDK_INT + ",\"app\":\"1.3.0\"}";
     }
 
     @JavascriptInterface

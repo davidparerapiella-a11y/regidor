@@ -87,7 +87,7 @@ async function loadWorks() {
 }
 
 function workStatus(w) {
-  if (w.kind === 'scan' && (w.textPages || 0) < w.pages) return { cls: 'wait', txt: `OCR ${Math.round(100 * (w.textPages || 0) / w.pages)} %` };
+  if ((w.textPages || 0) < w.pages && !w.ocrDone) return { cls: 'wait', txt: `Llegint text ${Math.round(100 * (w.textPages || 0) / w.pages)} %` };
   return { cls: 'ok', txt: 'Automàtic a punt' };
 }
 
@@ -184,22 +184,21 @@ async function importPdf(file, meta = null) {
     kind: 'text', textPages: 0, cues: meta && meta.cues ? meta.cues : [], lastPage: 1, createdAt: Date.now(), updatedAt: Date.now(),
   };
   await db.put('pdfs', id, new Blob([bytes], { type: 'application/pdf' }));
-  // text incrustat
-  let chars = 0;
-  const probe = Math.min(pages, 5);
-  const texts = {};
-  for (let n = 1; n <= probe; n++) { texts[n] = await extractText(doc, n); chars += texts[n].reduce((s, l) => s + l.t.length, 0); }
-  if (chars < 40 * probe) {
-    w.kind = 'scan';
-  } else {
-    for (let n = probe + 1; n <= pages; n++) texts[n] = await extractText(doc, n);
-    for (let n = 1; n <= pages; n++) await db.put('texts', `${id}:${n}`, texts[n]);
-    w.textPages = pages;
+  // text incrustat: pàgina a pàgina (la portada o el repartiment tenen poc text i no han de decidir res)
+  let withText = 0;
+  for (let n = 1; n <= pages; n++) {
+    const lines = await extractText(doc, n);
+    const chars = lines.reduce((a, l) => a + l.t.length, 0);
+    if (chars >= 15) { await db.put('texts', `${id}:${n}`, lines); withText++; }
   }
+  // es considera escanejat si la majoria de pàgines no tenen text
+  w.kind = withText >= pages * 0.5 ? 'text' : 'scan';
+  w.textPages = withText;
+  w.ocrPages = pages - withText;
   doc.destroy();
   await db.put('works', id, w);
   await loadWorks();
-  if (w.kind === 'scan' && !(meta && meta.textsFollow)) runOcr();
+  if (w.textPages < pages && !(meta && meta.textsFollow)) runOcr();
   return w;
 }
 
@@ -209,7 +208,7 @@ async function runOcr() {
   S.ocr.running = true;
   try {
     for (;;) {
-      const w = (await db.all('works')).find((x) => x.kind === 'scan' && (x.textPages || 0) < x.pages);
+      const w = (await db.all('works')).find((x) => (x.textPages || 0) < x.pages && !x.ocrDone);
       if (!w) break;
       const doc = await openDoc(w.id, () => getPdfBytes(w.id));
       const done = await db.getPrefix('texts', w.id + ':');
@@ -218,8 +217,12 @@ async function runOcr() {
         while (S.view === 'live') await sleep(1500); // no molestem durant la funció
         const fresh = await db.get('works', w.id);
         if (!fresh) break;
-        const src = await renderPage(doc, w.id, n, 1700);
-        const lines = await ocrCanvas(src);
+        // primer el text del PDF; només si no n'hi ha, OCR
+        let lines = await extractText(doc, n);
+        if (lines.reduce((a, l) => a + l.t.length, 0) < 15) {
+          const src = await renderPage(doc, w.id, n, 1700);
+          lines = await ocrCanvas(src);
+        }
         await db.put('texts', `${w.id}:${n}`, lines);
         fresh.textPages = Object.keys(await db.getPrefix('texts', w.id + ':')).length;
         await db.put('works', w.id, fresh);
@@ -229,7 +232,7 @@ async function runOcr() {
         if (S.view === 'lib') updateLibProgress(w.id, fresh);
       }
       const fin = await db.get('works', w.id);
-      if (fin && fin.textPages < fin.pages) { fin.textPages = fin.pages; await db.put('works', w.id, fin); }
+      if (fin) { fin.ocrDone = true; await db.put('works', w.id, fin); }
       if (S.view === 'lib') loadWorks();
     }
   } catch (e) {
@@ -258,9 +261,27 @@ async function openWork(id, mode, page) {
   S.texts = {};
   const all = await db.getPrefix('texts', w.id + ':');
   for (const [k, v] of Object.entries(all)) S.texts[+k.split(':')[1]] = v;
+  await fillMissingTexts(w);
   S.page = Math.min(w.pages, Math.max(1, page || w.lastPage || 1));
   S.sizes = {};
   if (mode === 'edit') enterEdit(); else enterLive();
+}
+
+// Omple les pàgines sense text amb el text del PDF (repara obres importades amb versions anteriors)
+async function fillMissingTexts(w) {
+  let added = 0;
+  for (let n = 1; n <= w.pages; n++) {
+    if (S.texts[n] && S.texts[n].length) continue;
+    try {
+      const lines = await extractText(S.doc, n);
+      if (lines.reduce((a, l) => a + l.t.length, 0) >= 15) { S.texts[n] = lines; await db.put('texts', `${w.id}:${n}`, lines); added++; }
+    } catch (e) { /* pàgina il·legible */ }
+  }
+  if (added) {
+    w.textPages = Object.keys(S.texts).length;
+    if (w.textPages >= w.pages * 0.5) w.kind = 'text';
+    await db.put('works', w.id, w);
+  }
 }
 
 function setPage(n) {
@@ -664,9 +685,13 @@ function setMode(m, silent) {
 
 function startAuto() {
   const w = S.work;
-  if ((w.textPages || 0) < w.pages) toast(`El text encara s’està llegint (${w.textPages || 0}/${w.pages} pàg.). El seguiment funcionarà a les pàgines ja llegides.`, 4000);
+  const withText = Object.values(S.texts).filter((l) => l && l.length).length;
+  if (withText < w.pages) toast(`Text disponible a ${withText} de ${w.pages} pàgines. A les altres el seguiment no funcionarà fins que s’hagin llegit (es llegeixen a la biblioteca).`, 4500);
   S.live.index = buildIndex(S.texts, w.pages);
-  if (S.live.index.tokens.length < 10) { toast('No hi ha prou text per seguir el guió automàticament.'); setMode('manual'); return; }
+  if (S.live.index.tokens.length < 10) {
+    toast(withText ? `S’ha trobat text a ${withText} pàgines però no hi ha rèpliques per seguir. Envia’m el PDF per revisar-ho.` : 'Aquest PDF encara no té text llegit. Deixa’l uns minuts a la biblioteca perquè el llegeixi (OCR) i torna-ho a provar.', 6000);
+    setMode('manual'); return;
+  }
   S.live.follower = new Follower(S.live.index, S.prefs.tolerance);
   const first = S.live.index.tokens.findIndex((t) => t.page >= S.page);
   S.live.follower.setPos(first - 1);

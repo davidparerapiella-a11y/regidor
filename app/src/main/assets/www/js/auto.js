@@ -30,15 +30,16 @@ export function buildIndex(texts, pageCount) {
       const entry = { page: n, y0: L.y0, y1: L.y1, x1: L.x1, first: -1, last: -1, words: [] };
       lines.push(entry);
       const words = L.words && L.words.length ? L.words : L.t.split(/\s+/).map((t) => ({ t, x0: L.x0, x1: L.x1 }));
-      let lead = true;
+      // noms de personatge a l'inici de la línia (com a màxim 3 paraules en majúscules, i només si hi ha text després)
+      let lead = words.length > 1 ? 3 : 0;
       for (const w of words) {
         const raw = w.t;
         const opens = (raw.match(/\(/g) || []).length;
         const closes = (raw.match(/\)/g) || []).length;
         const startsInside = depth > 0 || raw.startsWith('(');
         depth = Math.min(1, Math.max(0, depth + opens - closes));
-        if (lead && isSpeakerWord(raw)) { continue; }
-        lead = false;
+        if (lead > 0 && isSpeakerWord(raw)) { lead--; continue; }
+        lead = 0;
         if (startsInside) continue;
         const x = (w.x0 + w.x1) / 2;
         for (const piece of normWords(raw)) {
