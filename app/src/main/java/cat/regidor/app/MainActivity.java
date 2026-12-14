@@ -174,7 +174,8 @@ public class MainActivity extends Activity {
                 in = getContentResolver().openInputStream(incomingUri);
                 mime = "application/pdf";
             } else {
-                in = getAssets().open("www/" + path);
+                // Android descomprimeix els .gz en empaquetar: els guardem com a .gz.bin
+                in = getAssets().open("www/" + path + (path.endsWith(".gz") ? ".bin" : ""));
                 mime = mimeFor(path);
             }
             return new WebResourceResponse(mime, mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json") ? "utf-8" : null, 200, "OK", headers, in);

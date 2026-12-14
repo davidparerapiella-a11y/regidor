@@ -29,8 +29,10 @@ jobs:
           mkdir -p app/src/main/assets/www/models /tmp/vm
           curl -fsSL --retry 3 -o /tmp/vm/m.zip https://alphacephei.com/vosk/models/vosk-model-small-ca-0.4.zip
           (cd /tmp/vm && unzip -q m.zip)
-          tar -C /tmp/vm -czf app/src/main/assets/www/models/vosk-ca.tar.gz vosk-model-small-ca-0.4
+          tar -C /tmp/vm -czf app/src/main/assets/www/models/vosk-ca.tar.gz.bin vosk-model-small-ca-0.4
           ls -la app/src/main/assets/www/models
+      - name: Fitxers .gz (Android els descomprimiria)
+        run: find app/src/main/assets/www -name '*.gz' -exec mv {} {}.bin \;
       - name: Número de versió
         run: |
           echo "VCODE=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"
