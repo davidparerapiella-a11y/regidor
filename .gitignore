@@ -7,3 +7,4 @@ local.properties
 regidor.keystore
 *.keystore
 app/src/main/assets/www/models/
+app/src/main/jniLibs/

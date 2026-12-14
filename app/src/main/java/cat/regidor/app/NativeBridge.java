@@ -267,6 +267,130 @@ public class NativeBridge implements RecognitionListener {
         });
     }
 
+    // ---------------- Whisper (veu sense connexió) ----------------
+    WhisperEngine whisper;
+    final long[] wDl = new long[WhisperEngine.Companion.getFILES().length];
+    boolean wDownloading;
+
+    void emitW(String type, String text) {
+        js("window.__regidorWhisper && window.__regidorWhisper(" + JSONObject.quote(type) + "," + JSONObject.quote(text) + ")");
+    }
+
+    @JavascriptInterface
+    public boolean whisperAvailable() { return WhisperEngine.Companion.libOk(); }
+
+    @JavascriptInterface
+    public String whisperStatus() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("lib", WhisperEngine.Companion.libOk());
+            o.put("ready", WhisperEngine.Companion.ready(act));
+            o.put("downloading", wDownloading);
+            long bytes = 0;
+            File d = WhisperEngine.Companion.dir(act);
+            for (String f : WhisperEngine.Companion.getFILES()) bytes += new File(d, f).length();
+            o.put("bytes", bytes);
+            o.put("cores", Runtime.getRuntime().availableProcessors());
+            android.app.ActivityManager am = (android.app.ActivityManager) act.getSystemService(Context.ACTIVITY_SERVICE);
+            android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            o.put("ramMB", mi.totalMem / 1048576);
+            o.put("model", Build.MANUFACTURER + " " + Build.MODEL);
+            return o.toString();
+        } catch (Exception e) { return "{}"; }
+    }
+
+    @JavascriptInterface
+    public void whisperStart(final int deviceId) {
+        if (whisper == null) whisper = new WhisperEngine(act, (t, v) -> { emitW(t, v); return kotlin.Unit.INSTANCE; });
+        io.execute(() -> whisper.start(deviceId));
+    }
+
+    @JavascriptInterface
+    public void whisperStop() {
+        if (whisper != null) io.execute(() -> whisper.stop());
+    }
+
+    @JavascriptInterface
+    public String audioInputs() { return AudioInputs.INSTANCE.list(act); }
+
+    @JavascriptInterface
+    public void whisperDelete() {
+        io.execute(() -> {
+            if (whisper != null) whisper.stop();
+            WhisperEngine.Companion.release();
+            File d = WhisperEngine.Companion.dir(act);
+            File[] fs = d.listFiles();
+            if (fs != null) for (File f : fs) f.delete();
+            emitW("dl", "deleted");
+        });
+    }
+
+    @JavascriptInterface
+    public void whisperDownload(final String baseUrl) {
+        ui.post(() -> {
+            if (wDownloading) return;
+            try {
+                DownloadManager dm = (DownloadManager) act.getSystemService(Context.DOWNLOAD_SERVICE);
+                File d = WhisperEngine.Companion.dir(act);
+                d.mkdirs();
+                new File(d, "ok").delete();
+                String[] files = WhisperEngine.Companion.getFILES();
+                for (int i = 0; i < files.length; i++) {
+                    File old = new File(d, files[i]);
+                    if (old.exists()) old.delete();
+                    DownloadManager.Request r = new DownloadManager.Request(Uri.parse(baseUrl + files[i]));
+                    r.setTitle("Regidor: model de veu (" + (i + 1) + "/" + files.length + ")");
+                    r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE);
+                    r.setDestinationInExternalFilesDir(act, null, "whisper/" + files[i]);
+                    wDl[i] = dm.enqueue(r);
+                }
+                wDownloading = true;
+                wPoll(dm);
+            } catch (Exception e) {
+                wDownloading = false;
+                emitW("dl", "error:" + e.getMessage());
+            }
+        });
+    }
+
+    void wPoll(final DownloadManager dm) {
+        ui.postDelayed(() -> {
+            if (!wDownloading) return;
+            long done = 0, total = 0;
+            int ok = 0;
+            try {
+                for (long id : wDl) {
+                    try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(id))) {
+                        if (c == null || !c.moveToFirst()) { wDownloading = false; emitW("dl", "error:cancel·lada"); return; }
+                        int st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                        long a = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                        long t = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                        if (st == DownloadManager.STATUS_FAILED) {
+                            wDownloading = false;
+                            for (long other : wDl) { try { dm.remove(other); } catch (Exception e) { /* res */ } }
+                            emitW("dl", "error:ha fallat (" + c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)) + ")");
+                            return;
+                        }
+                        if (st == DownloadManager.STATUS_SUCCESSFUL) ok++;
+                        done += Math.max(0, a); total += Math.max(0, t);
+                    }
+                }
+                if (ok == wDl.length) {
+                    wDownloading = false;
+                    try { new FileOutputStream(new File(WhisperEngine.Companion.dir(act), "ok")).close(); } catch (Exception e) { /* res */ }
+                    emitW("dl", "done");
+                } else {
+                    emitW("dl", "progress:" + done + ":" + Math.max(total, 377000000L));
+                    wPoll(dm);
+                }
+            } catch (Exception e) {
+                wDownloading = false;
+                emitW("dl", "error:" + e.getMessage());
+            }
+        }, 700);
+    }
+
     // ---------------- reconeixement de veu d'Android ----------------
     SpeechRecognizer sr;
     boolean listening;
@@ -408,6 +532,7 @@ public class NativeBridge implements RecognitionListener {
 
     void shutdown() {
         listening = false;
+        try { if (whisper != null) whisper.stop(); } catch (Exception e) { /* res */ }
         try { if (sr != null) sr.destroy(); } catch (Exception e) { /* res */ }
         mute(false);
         try { if (udp != null) udp.close(); } catch (Exception e) { /* res */ }
