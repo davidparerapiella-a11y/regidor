@@ -47,8 +47,13 @@ export function buildIndex(texts, pageCount) {
       const words = L.words && L.words.length ? L.words : L.t.split(/\s+/).map((t) => ({ t, x0: L.x0, x1: L.x1 }));
       // noms de personatge a l'inici de la línia (com a màxim 3 paraules en majúscules, i només si hi ha text després)
       let lead = words.length > 1 ? 3 : 0;
+      // format «Home I.-», «Dona II.-», «Tots.-», «MARTA:»: saltem el nom
+      let skipName = 0;
+      const mName = /^\s*([A-ZÀ-ÝÇ][\p{L}'’]{0,20}(?:\s+(?:[IVXl1]{1,4}|de|del|la|el)\b)?(?:\s+[A-ZÀ-ÝÇ][\p{L}'’]{0,20})?)\s*(?:\.\s*[-—–]|:|\.—)/u.exec(L.t);
+      if (mName) skipName = mName[1].trim().split(/\s+/).length;
       for (const w of words) {
         const raw = w.t;
+        if (skipName > 0) { skipName--; const o2 = (raw.match(/\(/g) || []).length; if (o2 && !/\)/.test(raw)) depth = 1; continue; }
         const opens = (raw.match(/\(/g) || []).length;
         const closes = (raw.match(/\)/g) || []).length;
         const startsInside = depth > 0 || raw.startsWith('(');
@@ -249,7 +254,10 @@ export class Follower {
       const st = r.strong || 0;
       // continua just on érem? (la coincidència comença tocant la posició actual)
       const continuous = r.start <= this.pos + 6;
-      const ok = hinted ? r.hits >= 3
+      // coincidència llarga i clara, a prop d'on érem (típic de Whisper, que dona frases senceres): és fiable
+      const solid = !global && d <= 120 && r.hits >= 8 && conf >= 0.65 && st >= 1;
+      const ok = solid ? true
+        : hinted ? r.hits >= 3
         : continuous ? (r.hits >= 3 && st >= 1)
         : d <= 20 ? st >= 2 && r.hits >= 3
         : st >= 3;
@@ -392,6 +400,93 @@ export class NativeSpeechEngine {
   stop() {
     try { window.RegidorNative.speechStop(); } catch (e) { /* res */ }
     window.__regidorSpeech = null;
+    this.onStatus('stopped');
+  }
+}
+
+// Whisper (sherpa-onnx dins l'app Android): reconeixement sense connexió, molt més precís que Vosk.
+export const WHISPER_MODEL_URL = 'https://github.com/davidparerapiella-a11y/regidor/releases/download/model-whisper-small/';
+export function whisperStatus() {
+  try { return JSON.parse(window.RegidorNative.whisperStatus()); } catch (e) { return null; }
+}
+export function hasWhisper() {
+  try { return !!(window.RegidorNative && window.RegidorNative.whisperAvailable && window.RegidorNative.whisperAvailable()); } catch (e) { return false; }
+}
+// Whisper de vegades "al·lucina" i repeteix una frase o paraula: ho tallem
+export function cleanWhisper(t) {
+  let s = String(t || '').replace(/\[[^\]]*\]|\([^)]*música[^)]*\)|#+/gi, ' ').replace(/\s+/g, ' ').trim();
+  const w = s.split(' ');
+  const out = [];
+  for (let i = 0; i < w.length; i++) {
+    const n = out.length;
+    if (n >= 2 && out[n - 1].toLowerCase() === w[i].toLowerCase() && out[n - 2].toLowerCase() === w[i].toLowerCase()) continue;
+    out.push(w[i]);
+  }
+  s = out.join(' ');
+  // frase repetida 3 o més cops seguits
+  s = s.replace(/(.{8,}?)(?:\s*\1){2,}/g, '$1');
+  return s;
+}
+
+export class WhisperEngine {
+  constructor(onWords, onStatus, onLevel) {
+    this.onWords = onWords; this.onStatus = onStatus; this.onLevel = onLevel;
+    this.buf = new WordBuffer();
+    this.timings = [];
+  }
+  start(deviceId) {
+    const msgs = {
+      perm: 'Cal donar permís de micròfon a Regidor (Ajustos d’Android › Aplicacions › Regidor › Permisos).',
+      model: 'Falta descarregar el model de veu Whisper (Configuració › Model de veu).',
+      mic: 'No es pot obrir el micròfon (potser una altra app l’està fent servir).',
+    };
+    this.lastEvent = Date.now();
+    window.__regidorWhisper = (type, text) => {
+      this.lastEvent = Date.now();
+      if (type === 'partial' || type === 'final') {
+        const t = cleanWhisper(text);
+        if (!t) return;
+        if (type === 'partial') { this.buf.setInterim(t); this.lastPartial = t; }
+        else {
+          // de vegades el resultat final d'una frase surt pitjor que el provisional: si s'assemblen poc, guardem tots dos
+          const p = this.lastPartial; this.lastPartial = '';
+          if (p) {
+            const a = new Set(normWords(t)), pw = normWords(p);
+            const common = pw.filter((w) => a.has(w)).length;
+            if (pw.length >= 4 && common < pw.length * 0.5) this.buf.pushFinal(p);
+          }
+          this.buf.pushFinal(t);
+        }
+        this.feed(normWords(t).length);
+      } else if (type === 'ready') this.onStatus('listening');
+      else if (type === 'loading') this.onStatus('loading', 'Carregant el model de veu… (uns segons)');
+      else if (type === 'level') { if (this.onLevel) this.onLevel(+text); }
+      else if (type === 'timing') { const [a, ms] = text.split(':').map(Number); this.timings.push([a, ms]); if (this.timings.length > 30) this.timings.shift(); }
+      else if (type === 'error') this.onStatus('error', msgs[text] || ('Whisper: ' + String(text).replace(/^whisper:/, '')));
+    };
+    window.RegidorNative.whisperStart(+deviceId || 0);
+  }
+  // Whisper dona frases senceres de cop: les recorrem totes en finestres de 14 paraules (si no, només es miraria la cua)
+  feed(k) {
+    const all = this.buf.words();
+    const raw = this.buf.rawTail();
+    const from = Math.max(0, all.length - k - 4);
+    const wins = [];
+    for (let e = Math.min(all.length, from + 14); e < all.length; e += 7) wins.push(all.slice(Math.max(0, e - 14), e));
+    wins.push(all.slice(-14));
+    wins.forEach((w, i) => this.onWords(w, raw, i < wins.length - 1));
+  }
+  // quant triga a transcriure respecte al temps parlat (1 = va just)
+  slowness() {
+    const t = this.timings.slice(-10);
+    if (t.length < 3) return 0;
+    const a = t.reduce((x, y) => x + y[0], 0), ms = t.reduce((x, y) => x + y[1], 0);
+    return a ? ms / a : 0;
+  }
+  stalled() { return this.lastEvent && Date.now() - this.lastEvent > 8000; }
+  stop() {
+    try { window.RegidorNative.whisperStop(); } catch (e) { /* res */ }
+    window.__regidorWhisper = null;
     this.onStatus('stopped');
   }
 }

@@ -140,7 +140,7 @@
     <div class="card">
       <span class="cap">Mode automàtic</span>
       <label class="row">Motor de reconeixement
-        <select class="inp" id="st-engine"><option value="google">Google (cal internet)</option><option value="vosk">Vosk (sense connexió)</option></select></label>
+        <select class="inp" id="st-engine"><option value="whisper" id="st-eng-whisper">Whisper (sense connexió, recomanat)</option><option value="google">Google (cal internet)</option><option value="vosk">Vosk (antic, poc precís)</option></select></label>
       <div class="row"><span>Comprova què sent el dispositiu</span><button class="btn sm" id="st-sr-test">Prova el reconeixement</button></div>
       <div class="code" id="st-sr-out" hidden style="font-size:14px;user-select:text"></div>
       <label class="row">Vosk: reconeix només les paraules del guió (recomanat)<input type="checkbox" id="st-vocab"></label>
@@ -159,9 +159,16 @@
         <select class="inp" id="st-mic"><option value="">Micròfon del dispositiu</option></select></label>
       <div class="meter"><div id="st-meter"></div></div>
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-mic-test">Prova el nivell</button><button class="btn sm" id="st-mic-refresh">Busca entrades</button></div>
-      <p class="hint">Amb Vosk pots triar l’entrada per cable (USB o jack) on hi arriben els micros d’escena. Amb Google, Android fa servir l’entrada activa del sistema: si connectes una interfície USB, normalment l’agafa sola.</p>
+      <p class="hint">Amb Whisper i Vosk pots triar l’entrada per cable (USB o jack) on hi arriben els micros d’escena. Amb Google, Android fa servir l’entrada activa del sistema: si connectes una interfície USB, normalment l’agafa sola.</p>
     </div>
-    <div class="card">
+    <div class="card" id="st-wh-card" hidden>
+      <span class="cap">Model de veu Whisper (sense connexió)</span>
+      <div class="row"><span id="st-wh">Comprovant…</span><button class="btn sm" id="st-wh-dl">Descarrega (375 MB)</button></div>
+      <div class="meter" id="st-wh-bar" hidden><div></div></div>
+      <p class="hint">Es descarrega un sol cop (millor amb Wi-Fi) i després funciona sense internet. <span id="st-wh-dev"></span></p>
+      <button class="btn sm danger" id="st-wh-del" hidden>Esborra el model</button>
+    </div>
+    <div class="card" id="st-vosk-card">
       <span class="cap">Model de català sense connexió (Vosk)</span>
       <div class="row"><span id="st-model">Comprovant…</span><label class="btn sm">Carrega el model (.zip)<input type="file" id="st-model-file" accept=".zip,.gz,.tgz,application/zip,application/gzip" hidden></label></div>
       <p class="hint">Descarrega <b>vosk-model-small-ca-0.4.zip</b> des de alphacephei.com/vosk/models i carrega’l aquí un sol cop.</p>
@@ -193,7 +200,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.7 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.8 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 

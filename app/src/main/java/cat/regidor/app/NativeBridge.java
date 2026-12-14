@@ -276,6 +276,10 @@ public class NativeBridge implements RecognitionListener {
         js("window.__regidorWhisper && window.__regidorWhisper(" + JSONObject.quote(type) + "," + JSONObject.quote(text) + ")");
     }
 
+    void emitDl(String v) {
+        js("window.__regidorWhisperDl && window.__regidorWhisperDl(" + JSONObject.quote(v) + ")");
+    }
+
     @JavascriptInterface
     public boolean whisperAvailable() { return WhisperEngine.Companion.libOk(); }
 
@@ -322,7 +326,7 @@ public class NativeBridge implements RecognitionListener {
             File d = WhisperEngine.Companion.dir(act);
             File[] fs = d.listFiles();
             if (fs != null) for (File f : fs) f.delete();
-            emitW("dl", "deleted");
+            emitDl("deleted");
         });
     }
 
@@ -349,7 +353,7 @@ public class NativeBridge implements RecognitionListener {
                 wPoll(dm);
             } catch (Exception e) {
                 wDownloading = false;
-                emitW("dl", "error:" + e.getMessage());
+                emitDl("error:" + e.getMessage());
             }
         });
     }
@@ -362,14 +366,14 @@ public class NativeBridge implements RecognitionListener {
             try {
                 for (long id : wDl) {
                     try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(id))) {
-                        if (c == null || !c.moveToFirst()) { wDownloading = false; emitW("dl", "error:cancel·lada"); return; }
+                        if (c == null || !c.moveToFirst()) { wDownloading = false; emitDl("error:cancel·lada"); return; }
                         int st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
                         long a = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
                         long t = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
                         if (st == DownloadManager.STATUS_FAILED) {
                             wDownloading = false;
                             for (long other : wDl) { try { dm.remove(other); } catch (Exception e) { /* res */ } }
-                            emitW("dl", "error:ha fallat (" + c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)) + ")");
+                            emitDl("error:ha fallat (" + c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)) + ")");
                             return;
                         }
                         if (st == DownloadManager.STATUS_SUCCESSFUL) ok++;
@@ -379,14 +383,14 @@ public class NativeBridge implements RecognitionListener {
                 if (ok == wDl.length) {
                     wDownloading = false;
                     try { new FileOutputStream(new File(WhisperEngine.Companion.dir(act), "ok")).close(); } catch (Exception e) { /* res */ }
-                    emitW("dl", "done");
+                    emitDl("done");
                 } else {
-                    emitW("dl", "progress:" + done + ":" + Math.max(total, 377000000L));
+                    emitDl("progress:" + done + ":" + Math.max(total, 377000000L));
                     wPoll(dm);
                 }
             } catch (Exception e) {
                 wDownloading = false;
-                emitW("dl", "error:" + e.getMessage());
+                emitDl("error:" + e.getMessage());
             }
         }, 700);
     }

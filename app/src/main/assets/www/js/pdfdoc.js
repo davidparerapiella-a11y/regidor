@@ -82,6 +82,21 @@ export function peekRender(id, n, pxW) {
   return renders.get(`${id}:${n}:${pxW}`) || null;
 }
 
+// Alguns PDF tenen el text "xifrat" (tipografies sense taula de caràcters): es veu bé però el text que se n'extreu és brossa.
+// Ho detectem per fer OCR d'aquestes pàgines.
+const COMMON = new Set('de la el i que a els les en per no es un una del amb al hi ho com si ja ens tot mes més són és va the'.split(' '));
+export function textLooksValid(lines) {
+  const toks = lines.flatMap((l) => l.t.split(/\s+/)).filter(Boolean);
+  if (toks.length < 6) return toks.join('').replace(/[^\p{L}]/gu, '').length >= toks.join('').length * 0.6;
+  let alpha = 0, common = 0;
+  for (const t of toks) {
+    const w = t.toLowerCase().replace(/^[¿¡("'«—–-]+|[.,;:!?)"'»…—–-]+$/g, '');
+    if (/^[\p{L}·'’-]+$/u.test(w) && /[aeiouàèéíòóúïü]/.test(w)) alpha++;
+    if (COMMON.has(w)) common++;
+  }
+  return alpha / toks.length > 0.55 && common / toks.length > 0.04;
+}
+
 // Extreu el text d'una pàgina com a línies amb coordenades normalitzades (0..1)
 export async function extractText(doc, n) {
   const page = await doc.getPage(n);

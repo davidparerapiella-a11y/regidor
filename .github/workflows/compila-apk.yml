@@ -47,7 +47,7 @@ jobs:
           cd /tmp/so && case "$A" in *.aar) unzip -q "$A" ;; *) tar -xjf "$A" ;; esac && cd -
           for abi in arm64-v8a armeabi-v7a; do
             mkdir -p app/src/main/jniLibs/$abi
-            find /tmp/so -path "*/$abi/*.so" -exec cp {} app/src/main/jniLibs/$abi/ \;
+            for lib in libsherpa-onnx-jni.so libonnxruntime.so; do find /tmp/so -path "*/$abi/$lib" -exec cp {} app/src/main/jniLibs/$abi/ \; ; done
           done
           ls -laR app/src/main/jniLibs
           test -f app/src/main/jniLibs/arm64-v8a/libsherpa-onnx-jni.so
@@ -55,13 +55,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view model-whisper-small >/dev/null 2>&1; then echo "El model ja està publicat"; exit 0; fi
+          if gh release view model-whisper-small -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "El model ja està publicat"; exit 0; fi
           mkdir -p /tmp/wm && cd /tmp/wm
           curl -fsSL --retry 3 -o w.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2
           tar -xjf w.tar.bz2 sherpa-onnx-whisper-small/small-encoder.int8.onnx sherpa-onnx-whisper-small/small-decoder.int8.onnx sherpa-onnx-whisper-small/small-tokens.txt
           curl -fsSL --retry 3 -o silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
           ls -la sherpa-onnx-whisper-small silero_vad.onnx
-          gh release create model-whisper-small --title "Model de veu Whisper small (català)" --notes "Model que Regidor descarrega des de Configuració (no s'instal·la)." --latest=false sherpa-onnx-whisper-small/small-encoder.int8.onnx sherpa-onnx-whisper-small/small-decoder.int8.onnx sherpa-onnx-whisper-small/small-tokens.txt silero_vad.onnx
+          gh release create model-whisper-small -R "$GITHUB_REPOSITORY" --title "Model de veu Whisper small (català)" --notes "Model que Regidor descarrega des de Configuració (no s'instal·la)." --latest=false sherpa-onnx-whisper-small/small-encoder.int8.onnx sherpa-onnx-whisper-small/small-decoder.int8.onnx sherpa-onnx-whisper-small/small-tokens.txt silero_vad.onnx
       - name: Fitxers .gz (Android els descomprimiria)
         run: find app/src/main/assets/www -name '*.gz' -exec mv {} {}.bin \;
       - name: Número de versió

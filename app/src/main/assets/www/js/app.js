@@ -1,10 +1,10 @@
 // Regidor — guió de teatre en directe
 import * as db from './db.js';
-import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, pageSize } from './pdfdoc.js';
+import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, pageSize, textLooksValid } from './pdfdoc.js';
 import { ocrCanvas } from './ocr.js';
 import { Sheet, CUE_TYPES, TYPE_KEYS, cueLabel } from './sheet.js';
 import { Book } from './book.js';
-import { buildIndex, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
+import { buildIndex, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, WhisperEngine, hasWhisper, whisperStatus, WHISPER_MODEL_URL, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
 import { SyncHub, qrSvg, QrScanner } from './sync.js';
 import { QLab, QLAB_DEFAULTS, isNative } from './qlab.js';
 import { appInfo, checkUpdate, startDownload } from './update.js';
@@ -319,7 +319,7 @@ async function importPdf(file, meta = null) {
     let lines = [];
     try { lines = await extractText(doc, n); } catch (e) { lines = []; }
     const chars = lines.reduce((a, l) => a + l.t.length, 0);
-    if (chars >= 15) { await db.put('texts', `${id}:${n}`, lines); withText++; }
+    if (chars >= 15 && textLooksValid(lines)) { await db.put('texts', `${id}:${n}`, lines); withText++; }
   }
   // es considera escanejat si la majoria de pàgines no tenen text
   w.kind = withText >= pages * 0.5 ? 'text' : 'scan';
@@ -351,7 +351,7 @@ async function runOcr() {
         let lines = [];
         try {
           lines = await extractText(doc, n);
-          if (lines.reduce((a, l) => a + l.t.length, 0) < 15) {
+          if (lines.reduce((a, l) => a + l.t.length, 0) < 15 || !textLooksValid(lines)) {
             const src = await renderOnce(doc, n, 1700);
             lines = await ocrCanvas(src);
             src.width = src.height = 0;
@@ -403,12 +403,23 @@ async function openWork(id, mode, page) {
 
 // Omple les pàgines sense text amb el text del PDF (repara obres importades amb versions anteriors)
 async function fillMissingTexts(w) {
-  let added = 0;
+  let added = 0, bad = 0;
+  for (const [n, lines] of Object.entries(S.texts)) {
+    if (lines && lines.length && !textLooksValid(lines)) { delete S.texts[n]; await db.del('texts', `${w.id}:${n}`); bad++; }
+  }
+  if (bad) {
+    w.textPages = Object.keys(S.texts).length; w.ocrDone = false;
+    if (w.textPages < w.pages * 0.5) w.kind = 'scan';
+    await db.put('works', w.id, w);
+    toast(`El text de ${bad} pàgines del PDF no es pot llegir bé: es llegirà amb OCR (a la biblioteca).`, 5000);
+    setTimeout(runOcr, 1000);
+    return;
+  }
   for (let n = 1; n <= w.pages; n++) {
     if (S.texts[n] && S.texts[n].length) continue;
     try {
       const lines = await extractText(S.doc, n);
-      if (lines.reduce((a, l) => a + l.t.length, 0) >= 15) { S.texts[n] = lines; await db.put('texts', `${w.id}:${n}`, lines); added++; }
+      if (lines.reduce((a, l) => a + l.t.length, 0) >= 15 && textLooksValid(lines)) { S.texts[n] = lines; await db.put('texts', `${w.id}:${n}`, lines); added++; }
     } catch (e) { /* pàgina il·legible */ }
   }
   if (added) {
@@ -851,6 +862,8 @@ function flashGo(c) {
 }
 
 // ---- mode automàtic ----
+function useWhisper() { return S.prefs.engine === 'whisper' && hasWhisper(); }
+
 function setMode(m, silent) {
   if (m === S.live.mode && !silent) return;
   if (engine) { engine.stop(); engine = null; }
@@ -884,7 +897,7 @@ function startAuto() {
   S.live.nowCue = null;
   refreshCueStates(false);
   const pageWords = S.live.index.tokens.filter((t) => t.page === S.page).length;
-  S.live.engineName = S.prefs.engine === 'vosk' ? 'Vosk' : hasNativeSpeech() ? 'Android' : 'Google';
+  S.live.engineName = useWhisper() ? 'Whisper' : S.prefs.engine === 'vosk' ? 'Vosk' : hasNativeSpeech() ? 'Android' : 'Google';
   S.live.heardAny = false;
   setListen('loading', `Iniciant ${S.live.engineName}… (${pageWords} paraules en aquesta pàgina)`);
   clearTimeout(S.live.silentTimer);
@@ -896,14 +909,23 @@ function startAuto() {
 }
 
 function startEngine() {
-  const onWords = (words, raw) => onHeard(words, raw);
+  const onWords = (words, raw, burst) => onHeard(words, raw, burst);
   const onStatus = (st, msg) => {
     if (st === 'error') { setListen('lost', msg); toast(msg, 4500); }
     else if (st === 'warn') { setListen('lost', msg); }
     else if (st === 'listening') { if (!S.live.heardAny) setListen('on', `Escoltant (${S.live.engineName})`); }
     else if (st === 'loading') setListen('loading', msg);
   };
-  if (S.prefs.engine === 'vosk') {
+  if (useWhisper()) {
+    const st = whisperStatus();
+    if (!st || !st.ready) {
+      setListen('lost', 'Falta el model de veu Whisper');
+      toast('Cal descarregar el model de veu Whisper (un sol cop, 375 MB). Obre Configuració › Model de veu.', 6000);
+      return;
+    }
+    engine = new WhisperEngine(onWords, onStatus, levelDot);
+    engine.start(S.prefs.nativeMic);
+  } else if (S.prefs.engine === 'vosk') {
     hasModel().then((ok) => {
       if (!ok) { toast('Falta el model de català de Vosk. Carrega’l a Configuració.', 4500); setListen('lost', 'Falta el model'); return; }
       if (S.live.mode !== 'auto') return;
@@ -984,14 +1006,14 @@ function setListenPaused(on) {
   if (on) setTrack('muted', 'Escolta en pausa');
   else { S.live.track = null; updateTrack(); }
 }
-function onHeard(words, raw) {
+function onHeard(words, raw, burst) {
   if (S.live.paused) return;
   if (!S.live.heardAny) { S.live.heardAny = true; setListen('on', `Escoltant (${S.live.engineName})`); }
   if (raw !== S.live.lastRaw) { S.live.lastRaw = raw; S.live.lastHeardChange = Date.now(); }
   $('#la-heard').textContent = raw;
-  pendingWords = words;
   const now = Date.now();
-  if (now - lastMatch < 180) { clearTimeout(onHeard.t); onHeard.t = setTimeout(() => onHeard(pendingWords, S.live.lastRaw), 200); return; }
+  if (!burst) pendingWords = words;
+  if (!burst && now - lastMatch < 180) { clearTimeout(onHeard.t); onHeard.t = setTimeout(() => onHeard(pendingWords, S.live.lastRaw), 200); return; }
   lastMatch = now;
   const f = S.live.follower;
   if (!f) return;
@@ -1328,6 +1350,7 @@ async function openSettings() {
   $('#st-lost').value = p.lostSecs; $('#st-standby').value = p.standbyWords;
   await refreshMics();
   refreshModel();
+  whisperUi();
   const q = p.qlab;
   const nat = isNative();
   $('#ql-on').checked = q.enabled; $('#ql-host').value = q.host; $('#ql-port').value = nat ? q.udpPort : q.port; $('#ql-secure').checked = q.secure;
@@ -1365,6 +1388,14 @@ function saveQlab() { savePrefs(); qlab.configure(S.prefs.qlab); }
 
 async function refreshMics() {
   const sel = $('#st-mic');
+  if (useWhisper()) {
+    let list = [];
+    try { list = JSON.parse(window.RegidorNative.audioInputs()); } catch (e) { /* res */ }
+    sel.replaceChildren(el('option', { value: '' }, 'Micròfon del dispositiu (per defecte)'), ...list.filter((d) => !d.builtin).map((d) => el('option', { value: String(d.id) }, d.name)));
+    sel.value = S.prefs.nativeMic || '';
+    if (sel.value !== (S.prefs.nativeMic || '')) sel.value = '';
+    return;
+  }
   try {
     const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
     sel.replaceChildren(el('option', { value: '' }, 'Micròfon del dispositiu (per defecte)'), ...devs.filter((d) => d.deviceId && d.deviceId !== 'default').map((d, i) => el('option', { value: d.deviceId }, d.label || `Entrada ${i + 1}`)));
@@ -1411,7 +1442,12 @@ async function speechTest() {
       out.textContent = `Escoltant… (darrer intent: ${why}). Parla en català a prop del dispositiu.`;
     }
   };
-  if (S.prefs.engine === 'vosk') {
+  if (useWhisper()) {
+    const st = whisperStatus();
+    if (!st || !st.ready) { out.textContent = '⚠ Falta descarregar el model de veu Whisper (aquí sota).'; btn.textContent = 'Prova el reconeixement'; return; }
+    testEngine = new WhisperEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
+    testEngine.start(S.prefs.nativeMic);
+  } else if (S.prefs.engine === 'vosk') {
     if (!(await hasModel())) { out.textContent = '⚠ Falta el model de català de Vosk.'; btn.textContent = 'Prova el reconeixement'; return; }
     testEngine = new VoskEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
     testEngine.start(S.prefs.micId);
@@ -1423,6 +1459,32 @@ async function speechTest() {
     testEngine.start();
   }
 }
+
+function whisperUi() {
+  const card = $('#st-wh-card');
+  const avail = hasWhisper();
+  $('#st-eng-whisper').hidden = !avail;
+  card.hidden = !avail;
+  $('#st-vosk-card').hidden = avail && S.prefs.engine !== 'vosk';
+  if (!avail) return;
+  const st = whisperStatus() || {};
+  $('#st-wh').textContent = st.ready ? '✓ Model instal·lat' : st.downloading ? 'Descarregant…' : 'No descarregat';
+  $('#st-wh-dl').hidden = !!st.ready;
+  $('#st-wh-del').hidden = !st.ready;
+  $('#st-wh-bar').hidden = !st.downloading;
+  const ok = st.ramMB >= 3500 && st.cores >= 6;
+  $('#st-wh-dev').textContent = st.model ? `Aquest dispositiu: ${st.model}, ${Math.round(st.ramMB / 1024)} GB RAM, ${st.cores} nuclis${ok ? '' : ' · pot anar just'}.` : '';
+}
+window.__regidorWhisperDl = (v) => {
+  const [k, a, b] = String(v).split(':');
+  if (k === 'progress') {
+    const pct = Math.min(100, Math.round((100 * +a) / (+b || 1)));
+    $('#st-wh').textContent = `Descarregant… ${pct}% (${Math.round(+a / 1048576)} MB)`;
+    $('#st-wh-bar').hidden = false; $('#st-wh-bar').firstElementChild.style.width = pct + '%';
+  } else if (k === 'done') { toast('Model de veu descarregat ✓ Ja pots fer servir el mode automàtic sense internet.', 5000); whisperUi(); }
+  else if (k === 'deleted') { toast('Model esborrat'); whisperUi(); }
+  else if (k === 'error') { toast('No s’ha pogut descarregar el model: ' + String(v).slice(6), 6000); whisperUi(); }
+};
 
 async function refreshModel() {
   const user = await hasUserModel(), inc = await hasBundledModel();
@@ -1441,13 +1503,21 @@ function bindSettingsUi() {
   $('#btn-settings').onclick = () => openSettings();
   const P = S.prefs;
   $('#st-name').oninput = (e) => { S.prefs.deviceName = e.target.value.trim(); hub.name = S.prefs.deviceName || hub.name; savePrefs(); };
-  $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); };
+  $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); refreshMics(); whisperUi(); };
+  $('#st-wh-dl').onclick = () => {
+    const st = whisperStatus();
+    if (st && st.downloading) return;
+    $('#st-wh').textContent = 'Començant la descàrrega…';
+    $('#st-wh-bar').hidden = false;
+    window.RegidorNative.whisperDownload(WHISPER_MODEL_URL);
+  };
+  $('#st-wh-del').onclick = () => { if (confirm('Esborrar el model de veu Whisper? (es pot tornar a descarregar)')) window.RegidorNative.whisperDelete(); };
   $('#st-tol').onchange = (e) => { S.prefs.tolerance = e.target.value; savePrefs(); if (S.live.follower) S.live.follower.setTolerance(e.target.value); };
   $('#st-autoturn').onchange = (e) => { S.prefs.autoTurn = e.target.checked; savePrefs(); };
   $('#st-fallback').onchange = (e) => { S.prefs.autoFallback = e.target.checked; savePrefs(); };
   $('#st-lost').onchange = (e) => { S.prefs.lostSecs = Math.max(3, +e.target.value || 8); savePrefs(); };
   $('#st-standby').onchange = (e) => { S.prefs.standbyWords = Math.max(3, +e.target.value || 12); savePrefs(); };
-  $('#st-mic').onchange = (e) => { S.prefs.micId = e.target.value; savePrefs(); if (meterStream) { micTest(); micTest(); } };
+  $('#st-mic').onchange = (e) => { if (useWhisper()) S.prefs.nativeMic = e.target.value; else S.prefs.micId = e.target.value; savePrefs(); if (meterStream) { micTest(); micTest(); } };
   $('#st-mic-test').onclick = () => micTest();
   $('#st-mic-refresh').onclick = async () => { try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach((t) => t.stop()); } catch (e) { /* res */ } refreshMics(); };
   $('#st-model-file').onchange = async (e) => {
@@ -1546,6 +1616,8 @@ async function init() {
   if (!saved.engine && (await hasBundledModel())) { S.prefs.engine = 'vosk'; savePrefs(); }
   // 1.5: l'automàtic ja no surt sol cap a manual (millor per a pauses llargues)
   if (!saved.m15) { S.prefs.autoFallback = false; S.prefs.lostSecs = Math.max(12, S.prefs.lostSecs || 12); S.prefs.m15 = true; savePrefs(); }
+  // 1.8: Whisper és el motor per defecte a l'app Android
+  if (!saved.m18) { if (hasWhisper()) S.prefs.engine = 'whisper'; S.prefs.m18 = true; savePrefs(); }
   hub.name = S.prefs.deviceName || 'Dispositiu';
   qlab.configure(S.prefs.qlab);
   document.querySelectorAll('dialog [data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
