@@ -2,11 +2,22 @@
 export function normWords(s) {
   return (s || '')
     .toLowerCase()
+    .replace(/ç/g, 's').replace(/ñ/g, 'n')
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/l·l/g, 'll').replace(/·/g, '')
     .replace(/[’'`´]/g, ' ')
     .replace(/[^a-z0-9ñç]+/g, ' ')
     .trim().split(/\s+/).filter(Boolean);
+}
+
+// Clau fonètica aproximada del català: iguala errors típics del reconeixedor (b/v, s/ç/z, c/qu/k, h muda, r final...)
+export function phon(w) {
+  return w
+    .replace(/qu([ei])/g, 'k$1').replace(/gu([ei])/g, 'g$1')
+    .replace(/c([ei])/g, 's$1').replace(/g([ei])/g, 'j$1')
+    .replace(/[cq]/g, 'k').replace(/[çz]/g, 's').replace(/v/g, 'b').replace(/w/g, 'b').replace(/h/g, '')
+    .replace(/ny/g, 'n').replace(/ñ/g, 'n').replace(/tx/g, 'x').replace(/ix/g, 'x').replace(/ll/g, 'l').replace(/y/g, 'i')
+    .replace(/([a-z])\1+/g, '$1').replace(/(.)r$/, '$1').replace(/(.)nt$/, '$1n') || w;
 }
 
 const isSpeakerWord = (w) => /^[A-ZÀ-ÖØ-ÞÇ'’·\-]{2,}[.:,—–\-]*$/.test(w) && /[A-ZÀ-ÖØ-ÞÇ]{2,}/.test(w);
@@ -44,7 +55,7 @@ export function buildIndex(texts, pageCount) {
         const x = (w.x0 + w.x1) / 2;
         for (const piece of normWords(raw)) {
           const ti = tokens.length;
-          tokens.push({ w: piece, page: n, line: li, x });
+          tokens.push({ w: piece, p: phon(piece), page: n, line: li, x });
           if (entry.first < 0) entry.first = ti;
           entry.last = ti;
           entry.words.push(ti);
@@ -103,12 +114,15 @@ function lev(a, b) {
   return prev[n];
 }
 
-function sim(a, b) {
+function sim(a, b, pa, pb) {
   if (a === b) return a.length <= 2 ? 1 : 2;
+  if (pa && pa === pb) return a.length <= 2 ? 0.8 : 1.7;   // sona igual
   if (a.length <= 2 || b.length <= 2) return -1;
-  const s = 1 - lev(a, b) / Math.max(a.length, b.length);
-  if (s >= 0.8) return 1.6;
-  if (s >= 0.6) return 0.8;
+  const s1 = 1 - lev(a, b) / Math.max(a.length, b.length);
+  const s2 = pa && pb ? 1 - lev(pa, pb) / Math.max(pa.length, pb.length, 1) : 0;
+  const sc = Math.max(s1, s2 * 0.97);
+  if (sc >= 0.8) return 1.5;
+  if (sc >= 0.6) return 0.7;
   return -1;
 }
 
@@ -148,6 +162,7 @@ export class Follower {
   // Alineament local (Smith-Waterman) entre el que s'ha sentit i un tros del guió
   align(h, lo, hi) {
     const toks = this.index.tokens;
+    const hp = h.map(phon);
     const n = h.length, m = hi - lo;
     if (m <= 0) return null;
     let prev = new Float32Array(m + 1), cur = new Float32Array(m + 1);
@@ -156,7 +171,8 @@ export class Follower {
     for (let i = 1; i <= n; i++) {
       cur[0] = 0; curHits[0] = 0;
       for (let j = 1; j <= m; j++) {
-        const s = sim(h[i - 1], toks[lo + j - 1].w);
+        const tk = toks[lo + j - 1];
+        const s = sim(h[i - 1], tk.w, hp[i - 1], tk.p);
         let v = prev[j - 1] + s, hv = prevHits[j - 1] + (s > 0 ? 1 : 0);
         const up = prev[j] - 0.9;       // paraula dita que no és al guió (improvisació)
         const left = cur[j - 1] - 0.5;  // paraula del guió que s'han saltat
@@ -208,20 +224,54 @@ export class Follower {
     if (near) need -= 0.06;
     if (global) { need += 0.1; hitsNeed += 1; }
     const accepted = conf >= need && r.hits >= hitsNeed && (global || d >= -3 || conf >= this.tol.thr + 0.2);
-    if (accepted) { this.pos = r.idx; this.lastAccept = now; this.hintUntil = 0; }
-    return { idx: r.idx, conf, accepted, hits: r.hits, global };
+    // només compta com a «seguint» si avança: tornar a trobar les mateixes paraules velles no és seguir
+    const progressed = accepted && (this.pos < 0 || r.idx > this.pos);
+    if (accepted) this.pos = r.idx;
+    if (progressed) { this.lastAccept = now; this.hintUntil = 0; }
+    return { idx: r.idx, conf, accepted, progressed, hits: r.hits, global };
   }
+}
+
+// Paraules del guió (amb accents i apòstrofs, com les escriu el model) per limitar el reconeixement
+export function buildVocabulary(texts) {
+  const set = new Set();
+  const add = (w) => { if (w && w.length <= 30) set.add(w); };
+  for (const lines of Object.values(texts)) {
+    for (const L of lines || []) {
+      for (const raw of L.t.toLowerCase().replace(/[’`´]/g, "'").split(/\s+/)) {
+        const w = raw.replace(/l·l/g, 'l·l').replace(/[^a-zà-öø-ÿç·'\-]/g, '').replace(/^['\-]+|['\-]+$/g, '');
+        if (!w) continue;
+        add(w);
+        if (w.includes("'") || w.includes('-')) {
+          for (const part of w.split(/(?<=')|-/)) add(part.replace(/-/g, ''));
+          for (const part of w.split(/['\-]/)) add(part);
+        }
+      }
+    }
+  }
+  return [...set].slice(0, 20000);
 }
 
 // ---------------- motors de reconeixement ----------------
 export function hasWebSpeech() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition); }
 
 class WordBuffer {
+  // Paraules sentides amb l'hora: les de fa més de 15 s ja no compten (després d'una pausa es comença de nou)
   constructor() { this.final = []; this.interim = []; }
-  pushFinal(text) { this.final.push(...normWords(text)); if (this.final.length > 40) this.final = this.final.slice(-40); this.interim = []; }
-  setInterim(text) { this.interim = normWords(text); }
-  last(n = 10) { return [...this.final, ...this.interim].slice(-n); }
-  rawTail() { return [...this.final, ...this.interim].slice(-14).join(' '); }
+  pushFinal(text) {
+    text = (text || '').replace(/\[unk\]/g, ' ');
+    const t = Date.now();
+    for (const w of normWords(text)) this.final.push({ w, t });
+    if (this.final.length > 60) this.final = this.final.slice(-60);
+    this.interim = [];
+  }
+  setInterim(text) { this.interim = normWords((text || '').replace(/\[unk\]/g, ' ')); }
+  words() {
+    const lim = Date.now() - 15000;
+    return [...this.final.filter((x) => x.t >= lim).map((x) => x.w), ...this.interim];
+  }
+  last(n = 14) { return this.words().slice(-n); }
+  rawTail() { return this.words().slice(-14).join(' '); }
 }
 
 export class WebSpeechEngine {
@@ -247,7 +297,7 @@ export class WebSpeechEngine {
         else interim += ' ' + res[0].transcript;
       }
       this.buf.setInterim(interim);
-      this.onWords(this.buf.last(10), this.buf.rawTail());
+      this.onWords(this.buf.last(14), this.buf.rawTail());
     };
     r.onerror = (e) => {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { this.active = false; this.onStatus('error', 'Cal permís per fer servir el micròfon.'); }
@@ -281,8 +331,8 @@ export class NativeSpeechEngine {
     this.lastEvent = Date.now();
     window.__regidorSpeech = (type, text) => {
       this.lastEvent = Date.now();
-      if (type === 'partial') { this.buf.setInterim(text); this.onWords(this.buf.last(10), this.buf.rawTail()); }
-      else if (type === 'final') { this.buf.pushFinal(text); this.onWords(this.buf.last(10), this.buf.rawTail()); }
+      if (type === 'partial') { this.buf.setInterim(text); this.onWords(this.buf.last(14), this.buf.rawTail()); }
+      else if (type === 'final') { this.buf.pushFinal(text); this.onWords(this.buf.last(14), this.buf.rawTail()); }
       else if (type === 'ready') this.onStatus('listening');
       else if (type === 'level') { if (this.onLevel) this.onLevel(+text); }
       else if (type === 'error') this.onStatus('error', msgs[text] || text);
@@ -306,7 +356,7 @@ export class VoskEngine {
     this.onWords = onWords; this.onStatus = onStatus; this.onLevel = onLevel;
     this.buf = new WordBuffer();
   }
-  async start(deviceId) {
+  async start(deviceId, vocabulary) {
     this.stopped = false;
     try {
       this.onStatus('loading', VoskEngine.model ? 'Iniciant el micròfon…' : 'Carregant el model de veu… (la primera vegada pot trigar un minut)');
@@ -323,9 +373,14 @@ export class VoskEngine {
       if (this.stopped) { this.stream.getTracks().forEach((t) => t.stop()); return; }
       this.ctx = new AudioContext();
       try { await this.ctx.resume(); } catch (er) { /* res */ }
-      const rec = this.rec = new model.KaldiRecognizer(this.ctx.sampleRate);
-      rec.on('result', (m) => { if (m.result && m.result.text) { this.buf.pushFinal(m.result.text); this.onWords(this.buf.last(10), this.buf.rawTail()); } });
-      rec.on('partialresult', (m) => { const p = m.result && m.result.partial; if (p) { this.buf.setInterim(p); this.onWords(this.buf.last(10), this.buf.rawTail()); } });
+      let rec;
+      if (vocabulary && vocabulary.length) {
+        try { rec = new model.KaldiRecognizer(this.ctx.sampleRate, JSON.stringify([...vocabulary, '[unk]'])); } catch (er) { rec = null; }
+      }
+      if (!rec) rec = new model.KaldiRecognizer(this.ctx.sampleRate);
+      this.rec = rec;
+      rec.on('result', (m) => { if (m.result && m.result.text) { this.buf.pushFinal(m.result.text); this.onWords(this.buf.last(14), this.buf.rawTail()); } });
+      rec.on('partialresult', (m) => { const p = m.result && m.result.partial; if (p) { this.buf.setInterim(p); this.onWords(this.buf.last(14), this.buf.rawTail()); } });
       const src = this.ctx.createMediaStreamSource(this.stream);
       const node = this.node = this.ctx.createScriptProcessor(4096, 1, 1);
       this.lastAudio = Date.now();

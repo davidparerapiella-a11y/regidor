@@ -4,7 +4,7 @@ import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, 
 import { ocrCanvas } from './ocr.js';
 import { Sheet, CUE_TYPES, TYPE_KEYS, cueLabel } from './sheet.js';
 import { Book } from './book.js';
-import { buildIndex, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
+import { buildIndex, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
 import { SyncHub, qrSvg, QrScanner } from './sync.js';
 import { QLab, QLAB_DEFAULTS, isNative } from './qlab.js';
 import { appInfo, checkUpdate, startDownload } from './update.js';
@@ -40,7 +40,7 @@ const S = {
 
 const PREF_DEFAULTS = {
   deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, autoFallback: false, lostSecs: 12, standbyWords: 12,
-  micId: '', preferOffline: false, volumeKeys: false, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
+  micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
 };
 
 const hub = new SyncHub();
@@ -748,7 +748,6 @@ function onLivePage(n, how) {
     if (S.live.follower) {
       // l'usuari ajuda: busquem primer en aquesta pàgina, sense sortir de l'automàtic
       S.live.follower.hintPage(n);
-      S.live.lastAccept = Date.now();
       setTrack('search', `Buscant a la pàg. ${n}`);
       refreshCueStates(false);
     }
@@ -870,11 +869,12 @@ function startAuto() {
     setMode('manual'); return;
   }
   S.live.follower = new Follower(S.live.index, S.prefs.tolerance);
+  S.live.vocab = null;
   const first = S.live.index.tokens.findIndex((t) => t.page >= S.page);
   S.live.follower.setPos(first - 1);
   S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
   S.live.fired = new Set(S.live.anchors.filter((a) => a.idx <= S.live.follower.pos).map((a) => a.cue.id));
-  S.live.lastAccept = Date.now(); S.live.lastHeardChange = 0; S.live.lost = false;
+  S.live.lastAccept = 0; S.live.lastHeardChange = 0; S.live.lost = false;
   S.live.nowCue = null;
   refreshCueStates(false);
   const pageWords = S.live.index.tokens.filter((t) => t.page === S.page).length;
@@ -902,7 +902,7 @@ function startEngine() {
       if (!ok) { toast('Falta el model de català de Vosk. Carrega’l a Configuració.', 4500); setListen('lost', 'Falta el model'); return; }
       if (S.live.mode !== 'auto') return;
       engine = new VoskEngine(onWords, onStatus, levelDot);
-      engine.start(S.prefs.micId);
+      engine.start(S.prefs.micId, S.prefs.vocabLimit ? (S.live.vocab ||= buildVocabulary(S.texts)) : null);
     });
   } else if (hasNativeSpeech()) {
     engine = new NativeSpeechEngine(onWords, onStatus, levelDot);
@@ -944,7 +944,7 @@ function updateTrack() {
   const sinceAccept = now - S.live.lastAccept;
   const speaking = now - S.live.lastHeardChange < 3000;
   const f = S.live.follower;
-  if (f.hintUntil && now < f.hintUntil && sinceAccept > 2500) { setTrack('search', `Buscant a la pàg. ${S.page}`); return; }
+  if (f.hintUntil && now < f.hintUntil) { setTrack('search', `Buscant a la pàg. ${S.page}`); return; }
   if (sinceAccept < 6000) { setTrack('ok'); return; }
   if (!speaking) {
     // una pausa llarga no és perdre's: mantenim on érem
@@ -986,9 +986,11 @@ function onHeard(words, raw) {
   $('#la-conf').style.width = Math.round(res.conf * 100) + '%';
   $('#la-pct').textContent = Math.round(res.conf * 100) + '%';
   if (res.accepted) {
-    if (res.global && S.live.track !== 'ok') toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
-    S.live.lastAccept = now;
-    setTrack('ok');
+    if (res.progressed) {
+      if (res.global && S.live.track !== 'ok') toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
+      S.live.lastAccept = now;
+      setTrack('ok');
+    }
     onPos(f.pos);
   }
 }
@@ -1306,6 +1308,7 @@ async function openSettings() {
   $('#st-offline-row').hidden = !nat;
   $('#st-volkeys-row').hidden = !nat;
   $('#st-volkeys').checked = !!p.volumeKeys;
+  $('#st-vocab').checked = p.vocabLimit !== false;
   $('#st-offline').checked = !!p.preferOffline;
   $('#st-engine').options[0].textContent = nat ? 'Android / Google (millor amb internet)' : 'Google (cal internet)';
   $('#ql-pass').value = q.passcode; $('#ql-auto').checked = q.fireOnAuto; $('#ql-long').checked = q.fireOnLongPress;
@@ -1430,6 +1433,7 @@ function bindSettingsUi() {
   $('#ql-host').onchange = (e) => { S.prefs.qlab.host = e.target.value.trim(); saveQlab(); };
   $('#ql-port').onchange = (e) => { if (isNative()) S.prefs.qlab.udpPort = +e.target.value || 53000; else S.prefs.qlab.port = +e.target.value || 53535; saveQlab(); };
   $('#st-offline').onchange = (e) => { S.prefs.preferOffline = e.target.checked; savePrefs(); };
+  $('#st-vocab').onchange = (e) => { S.prefs.vocabLimit = e.target.checked; savePrefs(); };
   $('#st-volkeys').onchange = (e) => { S.prefs.volumeKeys = e.target.checked; savePrefs(); };
   $('#ql-secure').onchange = (e) => { S.prefs.qlab.secure = e.target.checked; saveQlab(); };
   $('#ql-pass').onchange = (e) => { S.prefs.qlab.passcode = e.target.value; saveQlab(); };
