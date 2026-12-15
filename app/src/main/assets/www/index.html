@@ -163,6 +163,12 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-mic-test">Prova el nivell</button><button class="btn sm" id="st-mic-refresh">Busca entrades</button></div>
       <p class="hint">Amb Whisper i Vosk pots triar l’entrada per cable (USB o jack) on hi arriben els micros d’escena. Amb Google, Android fa servir l’entrada activa del sistema: si connectes una interfície USB, normalment l’agafa sola.</p>
     </div>
+    <div class="card" id="st-bat-card" hidden>
+      <span class="cap">Bateria</span>
+      <div class="row"><span id="st-bat">Comprovant…</span><button class="btn sm" id="st-bat-req">Treu les restriccions</button></div>
+      <div class="row" id="st-bat-oem-row" hidden><span>Xiaomi: a més, tria «Sense restriccions»</span><button class="btn sm" id="st-bat-oem">Obre-ho</button></div>
+      <p class="hint">Perquè el sistema no aturi el micròfon ni l’app durant una funció llarga.</p>
+    </div>
     <div class="card" id="st-wh-card" hidden>
       <span class="cap">Model de veu Whisper (sense connexió)</span>
       <div class="row"><span id="st-wh">Comprovant…</span><button class="btn sm" id="st-wh-dl">Descarrega (375 MB)</button></div>
@@ -202,7 +208,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.9 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.10 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 

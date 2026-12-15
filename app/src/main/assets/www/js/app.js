@@ -866,6 +866,12 @@ function flashGo(c) {
 
 // ---- mode automàtic ----
 function useWhisper() { return S.prefs.engine === 'whisper' && hasWhisper(); }
+// recordatori (un cop per sessió) si Android encara pot restringir la bateria
+function batteryReminder() {
+  if (S.batWarned || !window.RegidorNative || !window.RegidorNative.batteryStatus) return;
+  const st = batteryStatus();
+  if (st && !st.free) { S.batWarned = true; toast('⚠ Android encara pot aturar Regidor per estalviar bateria: Configuració › Bateria.', 6000); }
+}
 
 function setMode(m, silent) {
   if (m === S.live.mode && !silent) return;
@@ -920,6 +926,7 @@ function startEngine() {
     else if (st === 'listening') { if (!S.live.heardAny) setListen('on', `Escoltant (${S.live.engineName})`); }
     else if (st === 'loading') setListen('loading', msg);
   };
+  batteryReminder();
   if (useWhisper()) {
     const st = whisperStatus();
     if (!st || !st.ready) {
@@ -1450,6 +1457,7 @@ async function openSettings() {
   await refreshMics();
   refreshModel();
   whisperUi();
+  batteryUi();
   const q = p.qlab;
   const nat = isNative();
   $('#ql-on').checked = q.enabled; $('#ql-host').value = q.host; $('#ql-port').value = nat ? q.udpPort : q.port; $('#ql-secure').checked = q.secure;
@@ -1564,6 +1572,17 @@ async function speechTest() {
   }
 }
 
+function batteryStatus() { try { return JSON.parse(window.RegidorNative.batteryStatus()); } catch (e) { return null; } }
+const isXiaomi = (b) => /xiaomi|redmi|poco/.test(b || '');
+function batteryUi() {
+  const st = window.RegidorNative && window.RegidorNative.batteryStatus ? batteryStatus() : null;
+  $('#st-bat-card').hidden = !st;
+  if (!st) return;
+  $('#st-bat').textContent = st.free ? '✓ Sense restriccions d’Android' : '⚠ Android pot aturar l’app per estalviar bateria';
+  $('#st-bat-req').hidden = !!st.free;
+  $('#st-bat-oem-row').hidden = !isXiaomi(st.brand);
+}
+
 function whisperUi() {
   const card = $('#st-wh-card');
   const avail = hasWhisper();
@@ -1608,6 +1627,8 @@ function bindSettingsUi() {
   const P = S.prefs;
   $('#st-name').oninput = (e) => { S.prefs.deviceName = e.target.value.trim(); hub.name = S.prefs.deviceName || hub.name; savePrefs(); };
   $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); refreshMics(); whisperUi(); };
+  $('#st-bat-req').onclick = () => { window.RegidorNative.requestBatteryFree(); setTimeout(batteryUi, 1500); };
+  $('#st-bat-oem').onclick = () => window.RegidorNative.openOemBattery();
   $('#st-wh-dl').onclick = () => {
     const st = whisperStatus();
     if (st && st.downloading) return;
@@ -1722,6 +1743,15 @@ async function init() {
   if (!saved.engine && (await hasBundledModel())) { S.prefs.engine = 'vosk'; savePrefs(); }
   // 1.5: l'automàtic ja no surt sol cap a manual (millor per a pauses llargues)
   if (!saved.m15) { S.prefs.autoFallback = false; S.prefs.lostSecs = Math.max(12, S.prefs.lostSecs || 12); S.prefs.m15 = true; savePrefs(); }
+  // 1.10: demanem una vegada que Android no restringeixi la bateria (diàleg del sistema: només cal tocar «Permet»)
+  if (!saved.batteryAsked && window.RegidorNative && window.RegidorNative.batteryStatus) {
+    S.prefs.batteryAsked = true; savePrefs();
+    const st = batteryStatus();
+    if (st && !st.free) setTimeout(() => {
+      toast('Toca «Permet» perquè Android no aturi Regidor durant les funcions' + (isXiaomi(st.brand) ? '. A Xiaomi, després tria també «Sense restriccions» (Configuració › Bateria).' : '.'), 8000);
+      window.RegidorNative.requestBatteryFree();
+    }, 1500);
+  }
   // 1.8: Whisper és el motor per defecte a l'app Android
   if (!saved.m18) { if (hasWhisper()) S.prefs.engine = 'whisper'; S.prefs.m18 = true; savePrefs(); }
   hub.name = S.prefs.deviceName || 'Dispositiu';

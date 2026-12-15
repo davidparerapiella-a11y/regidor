@@ -267,6 +267,48 @@ public class NativeBridge implements RecognitionListener {
         });
     }
 
+    // ---------------- bateria ----------------
+    @JavascriptInterface
+    public String batteryStatus() {
+        try {
+            JSONObject o = new JSONObject();
+            android.os.PowerManager pm = (android.os.PowerManager) act.getSystemService(Context.POWER_SERVICE);
+            o.put("free", Build.VERSION.SDK_INT < 23 || pm.isIgnoringBatteryOptimizations(act.getPackageName()));
+            o.put("brand", Build.MANUFACTURER.toLowerCase());
+            return o.toString();
+        } catch (Exception e) { return "{\"free\":true}"; }
+    }
+
+    /** Diàleg del sistema: «Vols permetre que Regidor s'executi sempre en segon pla?» */
+    @JavascriptInterface
+    public void requestBatteryFree() {
+        ui.post(() -> {
+            try {
+                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + act.getPackageName()));
+                act.startActivity(i);
+            } catch (Exception e) {
+                try { act.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); } catch (Exception e2) { /* res */ }
+            }
+        });
+    }
+
+    /** Ajust propi del fabricant (Xiaomi/HyperOS: «Estalvi de bateria › Sense restriccions») */
+    @JavascriptInterface
+    public void openOemBattery() {
+        ui.post(() -> {
+            String pkg = act.getPackageName();
+            Intent[] tries = new Intent[] {
+                new Intent().setClassName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")
+                    .putExtra("package_name", pkg).putExtra("package_label", "Regidor"),
+                new Intent("miui.intent.action.POWER_HIDE_MODE_APP_LIST"),
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)),
+            };
+            for (Intent i : tries) {
+                try { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); act.startActivity(i); return; } catch (Exception e) { /* següent */ }
+            }
+        });
+    }
+
     // ---------------- Whisper (veu sense connexió) ----------------
     WhisperEngine whisper;
     final long[] wDl = new long[WhisperEngine.Companion.getFILES().length];
