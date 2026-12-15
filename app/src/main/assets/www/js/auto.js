@@ -32,12 +32,26 @@ const isSpeakerWord = (w) => /^[A-ZÀ-ÖØ-ÞÇ'’·\-]{2,}[.:,—–\-]*$/.tes
  * Construeix la seqüència de paraules dites (sense acotacions entre parèntesis ni noms de personatge).
  * texts: {pageNumber: lines[]}
  */
+// acotacions que indiquen música: «(Cançó…)», «(Música)», «(Canten…)», «(Sona…)», «♪»
+const MUSIC_RE = /\b(can[çc][oó]n?s?|m[uú]sica|musical|canten|canta|cantant|sona|sonen|instrumental|ball(?:en|a)?|n[uú]mero musical|song|music)\b|♪|♫/i;
+
 export function buildIndex(texts, pageCount) {
-  const tokens = []; // {w, page, line, y0, y1, x}
+  const tokens = []; // {w, page, line, x, turn, waitAfter}
   const lines = [];  // {page, y0, y1, first, last}  (first/last = índexs de token, -1 si cap)
   let depth = 0, depthLines = 0;
+  let turn = 0, newTurn = false, wait = '';
+  // pàgines «en blanc»: sense text o amb només 1-3 paraules (portades de «SEGONA PART», brutícia d'OCR...)
+  const realWords = (n) => (texts[n] || []).reduce((a, L) => a + normWords(L.t).filter((w) => w.length > 1).length, 0);
+  let prevPageHadText = false;
   for (let n = 1; n <= pageCount; n++) {
     const ls = (texts[n] || []).slice().sort((a, b) => a.y0 - b.y0);
+    const blank = realWords(n) < 4;
+    if (blank) {
+      for (const L of ls) lines.push({ page: n, y0: L.y0, y1: L.y1, x0: L.x0, x1: L.x1, first: -1, last: -1, words: [] });
+      if (prevPageHadText) { wait = wait || 'blank'; newTurn = true; }
+      continue;
+    }
+    prevPageHadText = true;
     for (const L of ls) {
       // una acotació no dura més de 4 línies, i una rèplica nova (NOM.—) sempre la tanca
       const firstRaw = (L.words && L.words[0] ? L.words[0].t : L.t.split(/\s+/)[0]) || '';
@@ -53,6 +67,7 @@ export function buildIndex(texts, pageCount) {
       let skipName = 0;
       const mName = /^\s*([A-ZÀ-ÝÇ][\p{L}'’]{0,20}(?:\s+(?:[IVXl1]{1,4}|de|del|la|el)\b)?(?:\s+[A-ZÀ-ÝÇ][\p{L}'’]{0,20})?)\s*(?:\.\s*[-—–]|:|\.—)/u.exec(L.t);
       if (mName) skipName = mName[1].trim().split(/\s+/).length;
+      const lineStartsInside = depth > 0 || /^\s*\(/.test(L.t);
       for (const w of words) {
         const raw = w.t;
         if (skipName > 0) { skipName--; const o2 = (raw.match(/\(/g) || []).length; if (o2 && !/\)/.test(raw)) depth = 1; continue; }
@@ -66,14 +81,24 @@ export function buildIndex(texts, pageCount) {
         const x = (w.x0 + w.x1) / 2;
         for (const piece of normWords(raw)) {
           const ti = tokens.length;
-          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, line: li, x, x1: w.x1 });
+          if (newTurn && ti > 0) { turn++; newTurn = false; }
+          if (wait && ti > 0) tokens[ti - 1].waitAfter = wait;
+          wait = '';
+          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, line: li, x, x1: w.x1, turn });
           if (entry.first < 0) entry.first = ti;
           entry.last = ti;
           entry.words.push(ti);
         }
       }
+      // una acotació (línia sense text per dir) també separa torns; si parla de música, cal esperar
+      if (entry.first < 0 && (lineStartsInside || depth > 0)) {
+        newTurn = true;
+        if (MUSIC_RE.test(L.t)) wait = 'music';
+      }
     }
   }
+  // final de cada bloc (fins a una acotació, cançó o pàgina en blanc): la predicció no el pot passar sense confirmació
+  for (let i = tokens.length - 1; i >= 0; i--) tokens[i].turnEnd = i + 1 < tokens.length && tokens[i + 1].turn === tokens[i].turn ? tokens[i + 1].turnEnd : i;
   return { tokens, lines };
 }
 
@@ -156,13 +181,14 @@ export class Follower {
     index.tokens.forEach((t, i) => { if (this.pageStart[t.page] === undefined) this.pageStart[t.page] = i; });
   }
   setTolerance(t) { this.tol = TOLERANCE[t] || TOLERANCE.mitjana; }
-  setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); this.lastAccept = Date.now(); this.lastProgress = Date.now(); this.pending = null; }
+  setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); this.lastAccept = Date.now(); this.lastProgress = Date.now(); this.pending = null; this.wait = null; if (this.pos >= 0) this.checkWait(); }
   // L'usuari ha posat la pàgina a mà: durant una estona busquem primer aquí (no a tot el guió)
   hintPage(page) {
     const toks = this.index.tokens;
     let first = this.pageStart[page];
     if (first === undefined) { first = toks.findIndex((t) => t.page >= page); if (first < 0) first = toks.length; }
     this.setPos(first - 1);
+    this.wait = null;   // si l'has posat a mà, mana la teva pàgina
     this.hintUntil = Date.now() + 25000;
   }
 
@@ -224,6 +250,7 @@ export class Follower {
   match(heard) {
     const toks = this.index.tokens;
     if (!toks.length || heard.length < 2) return null;
+    if (this.wait) return this.matchWait(heard);
     const h = heard.slice(-14);
     const n = h.length;
     const maxScore = 1.8 * Math.min(n, 10);
@@ -274,7 +301,8 @@ export class Follower {
       const allowed = 30 + 4.5 * dt;
       if (global || d > allowed || d < -3) {
         const p = this.pending;
-        if (p && Math.abs(p.idx - r.idx) <= 25 && now - p.t < 9000 && r.idx >= p.idx - 3) {
+        // la confirmació ha de venir d'un resultat diferent (no d'un altre tros de la mateixa frase)
+        if (p && Math.abs(p.idx - r.idx) <= 25 && now - p.t >= 500 && now - p.t < 9000 && r.idx >= p.idx - 3) {
           this.pending = null;
         } else {
           this.pending = { idx: r.idx, t: now };
@@ -285,9 +313,40 @@ export class Follower {
     // només compta com a «seguint» si avança: tornar a trobar les mateixes paraules velles no és seguir
     const progressed = accepted && (this.pos < 0 || r.idx > this.pos);
     const jump = accepted ? r.idx - this.pos : 0;
-    if (accepted) this.pos = r.idx;
+    if (accepted) { this.pos = r.idx; this.checkWait(); }
     if (progressed) { this.lastAccept = now; this.lastProgress = now; this.hintUntil = 0; }
     return { idx: r.idx, conf, accepted, progressed, jump, hits: r.hits, global, pending: !!this.pending };
+  }
+
+  // som just abans d'una cançó o d'una pàgina en blanc (entreacte)? llavors esperem
+  checkWait() {
+    const t = this.index.tokens[this.pos];
+    this.wait = t && t.waitAfter ? { kind: t.waitAfter, at: this.pos, since: Date.now() } : null;
+  }
+
+  // En espera: només s'accepta el text que ve just després (res de recol·locar-se per la música o el soroll)
+  matchWait(heard) {
+    const toks = this.index.tokens, now = Date.now();
+    const h = heard.slice(-14);
+    const maxScore = 1.8 * Math.min(h.length, 10);
+    const at = this.wait.at;
+    const r = this.align(h, at + 1, Math.min(toks.length, at + 140));
+    if (!r) return null;
+    const conf = Math.min(1, r.raw / maxScore);
+    // ha de ser el principi del que ve després (la primera rèplica), no qualsevol tros de més endavant
+    let accepted = r.start <= at + 30 && conf >= this.tol.thr - 0.04 && r.hits >= Math.max(3, this.tol.minHits) && (r.strong || 0) >= 2 && (r.fresh || 0) >= 2;
+    // s'han saltat la primera rèplica? una coincidència molt clara més endavant, confirmada per un segon resultat
+    if (!accepted && conf >= this.tol.thr + 0.1 && r.hits >= 6 && (r.strong || 0) >= 3) {
+      const p = this.pending;
+      if (p && Math.abs(p.idx - r.idx) <= 25 && now - p.t >= 500 && now - p.t < 15000) accepted = true;
+      else this.pending = { idx: r.idx, t: now };
+    }
+    const jump = accepted ? r.idx - this.pos : 0;
+    if (accepted) {
+      this.pos = r.idx; this.lastAccept = now; this.lastProgress = now; this.hintUntil = 0; this.pending = null;
+      this.wait = null; this.checkWait();
+    }
+    return { idx: r.idx, conf, accepted, progressed: accepted, jump, hits: r.hits, global: false, pending: false, waiting: true };
   }
 }
 
