@@ -53,7 +53,9 @@ let engine = null;
 
 // ---------------- utilitats ----------------
 let toastTimer;
-function toast(msg, ms = 2600) {
+function toast(msg, ms = 2600, force = false) {
+  // al live no hi ha avisos: el seguiment es veu al guió (només els imprescindibles, amb force)
+  if (S.view === 'live' && !force) return;
   let t = $('.toast');
   if (!t) { t = el('div', { class: 'toast' }); document.body.append(t); }
   t.textContent = msg; t.hidden = false;
@@ -767,6 +769,8 @@ function enterLive() {
   setMode('manual', true);
   layoutLive();
   updateLiveHeader();
+  // sempre en automàtic (el guió es pot passar igualment a mà tocant la pàgina)
+  setMode('auto', true);
   clearInterval(clockTimer);
   clockTimer = setInterval(tickClock, 1000); tickClock();
   requestWake();
@@ -828,6 +832,7 @@ async function liveGo(n, how = 'jump') {
 
 function updateLiveHeader() {
   $('#lv-page').textContent = `Pàg. ${S.page} / ${S.work.pages}`;
+  $('#lc-page').textContent = `${S.page} / ${S.work.pages}`;
   const sc = $('#lv-sync');
   sc.hidden = false;
   sc.querySelector('span').textContent = hub.role === 'off' ? '' : hub.role === 'principal' ? `${hub.connectedCount}` : (S.live.following ? 'Seguint' : 'Lliure');
@@ -851,11 +856,73 @@ function updateLiveFooter() {
   $('#lm-row').replaceChildren(...cs.slice(1, 8).map((c) => el('span', { style: `background:${CUE_TYPES[c.type].color}` }, cueLabel(c))));
 }
 
+// ---------------- rellotge i compte enrere de la funció ----------------
+// Fases: «pre» (compte enrere fins a l'hora d'inici) → «act» (temps de l'acte) → «int» (compte enrere de l'entreacte) → «act» (2n acte)...
+const pad2 = (n) => String(n).padStart(2, '0');
+function fmtDur(ms) {
+  const s = Math.floor(Math.abs(ms) / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  return (h ? h + ':' + pad2(m) : pad2(m)) + ':' + pad2(x);
+}
+function showClock() {
+  const c = S.prefs.clock;
+  // un compte d'una altra obra o de fa més de 10 h no serveix
+  if (!c || c.wid !== (S.work && S.work.id) || Date.now() - (c.at || 0) > 10 * 3600e3) S.prefs.clock = { wid: S.work && S.work.id, ph: 'pre', act: 1, t0: 0, at: Date.now() };
+  return S.prefs.clock;
+}
+function setClock(ph, act) {
+  const c = showClock();
+  c.ph = ph; if (act) c.act = act; c.t0 = Date.now(); c.at = Date.now();
+  savePrefs(); renderClock();
+}
+function startTime() {
+  const v = S.prefs.showStart; if (!v) return null;
+  const [h, m] = v.split(':').map(Number); const d = new Date(); d.setHours(h, m, 0, 0);
+  // si ja fa més de 6 h que ha passat, és la de demà
+  if (Date.now() - d > 6 * 3600e3) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+const ORD = ['', '1r', '2n', '3r', '4t', '5è'];
+function renderClock() {
+  if (S.view !== 'live') return;
+  const now = new Date();
+  $('#lc-now').textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+  const c = showClock(), btn = $('#lc-count');
+  let k = '', v = '', over = false;
+  if (c.ph === 'pre') {
+    const st = startTime();
+    if (st == null) { k = 'INICI'; v = '--:--'; }
+    else { const d = st - Date.now(); over = d < 0; k = over ? 'RETARD' : 'INICI EN'; v = (over ? '+' : '') + fmtDur(d); }
+  } else if (c.ph === 'act') { k = `${ORD[c.act] || c.act + 'è'} ACTE`; v = fmtDur(Date.now() - c.t0); }
+  else if (c.ph === 'int') { const d = c.t0 + (S.prefs.intervalMin || 15) * 60e3 - Date.now(); over = d < 0; k = 'ENTREACTE'; v = (over ? '+' : '') + fmtDur(d); }
+  btn.dataset.ph = c.ph; btn.classList.toggle('over', over);
+  $('#lc-k').textContent = k; $('#lc-v').textContent = v;
+}
+// el seguiment avisa: ha sentit text de l'obra / ha arribat a l'entreacte
+function clockOnAccept() {
+  const c = showClock();
+  if (c.ph === 'pre') setClock('act', 1);
+  else if (c.ph === 'int') setClock('act', (c.act || 1) + 1);
+}
+function clockOnWait() {
+  const c = showClock(), f = S.live.follower;
+  if (c.ph === 'act' && f && f.wait && f.wait.kind === 'blank' && Date.now() - S.live.lastAccept > 8000) setClock('int');
+}
+function openClockMenu() {
+  const c = showClock();
+  $('#lc-start').value = S.prefs.showStart || '';
+  $('#lc-int').value = S.prefs.intervalMin || 15;
+  $('#lc-state').textContent = c.ph === 'pre' ? 'Compte enrere fins a l’inici. Passa sol a «1r ACTE» quan sent el text de l’obra.' : c.ph === 'act' ? 'Comptant el temps de l’acte. L’entreacte comença sol en arribar a «FI DE L’ACTE» o a una pàgina en blanc.' : 'Entreacte. Passa sol a l’acte següent quan torna a sentir text.';
+  $('#lc-act').textContent = c.ph === 'act' ? `Torna a començar el ${ORD[c.act] || c.act} acte` : c.ph === 'int' ? `Comença el ${ORD[(c.act || 1) + 1] || ''} acte ara` : 'Comença la funció ara';
+  $('#lc-listen').textContent = S.live.paused ? 'Reprèn l’escolta' : 'Pausa l’escolta';
+  $('#dlg-clock').showModal();
+}
+
 function tickClock() {
+  renderClock();
   const s = Math.floor((Date.now() - S.live.start) / 1000);
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   $('#lv-clock').textContent = (h ? h + ':' + String(m).padStart(2, '0') : String(m).padStart(2, '0')) + ':' + String(x).padStart(2, '0');
-  if (S.live.mode === 'auto') { updateTrack(); watchdog(); }
+  if (S.live.mode === 'auto') { updateTrack(); watchdog(); clockOnWait(); }
 }
 
 // Pantalla sempre encesa mentre l'app és oberta (cap bloqueig ni apagada)
@@ -949,7 +1016,7 @@ function startAuto() {
   if (withText < w.pages) toast(`Text disponible a ${withText} de ${w.pages} pàgines. A les altres el seguiment no funcionarà fins que s’hagin llegit (es llegeixen a la biblioteca).`, 4500);
   S.live.index = buildIndex(S.texts, w.pages);
   if (S.live.index.tokens.length < 10) {
-    toast(withText ? `S’ha trobat text a ${withText} pàgines però no hi ha rèpliques per seguir. Envia’m el PDF per revisar-ho.` : 'Aquest PDF encara no té text llegit. Deixa’l uns minuts a la biblioteca perquè el llegeixi (OCR) i torna-ho a provar.', 6000);
+    toast(withText ? `S’ha trobat text a ${withText} pàgines però no hi ha rèpliques per seguir. Envia’m el PDF per revisar-ho.` : 'Aquest PDF encara no té text llegit. Deixa’l uns minuts a la biblioteca perquè el llegeixi (OCR) i torna-ho a provar.', 6000, true);
     setMode('manual'); return;
   }
   S.live.follower = new Follower(S.live.index, S.prefs.tolerance);
@@ -994,7 +1061,7 @@ function startEngine() {
     const st = whisperStatus();
     if (!st || !st.ready) {
       setListen('lost', 'Falta el model de veu Whisper');
-      toast('Cal descarregar el model de veu Whisper (un sol cop, 375 MB). Obre Configuració › Model de veu.', 6000);
+      toast('Cal descarregar el model de veu Whisper (un sol cop, 375 MB). Obre Configuració › Model de veu.', 6000, true);
       return;
     }
     engine = new WhisperEngine(onWords, onStatus, levelDot);
@@ -1062,7 +1129,6 @@ function updateTrack() {
   }
   if (sinceAccept < S.prefs.lostSecs * 1000) setTrack('search');
   else {
-    if (S.live.track !== 'lost' && navigator.vibrate) navigator.vibrate([80, 60, 80]);
     setTrack('lost', 'Perdut · posa la pàgina');
     if (S.prefs.autoFallback && sinceAccept > S.prefs.lostSecs * 3000) { toast('El seguiment s’ha perdut: tornem a manual.', 4000); setMode('manual'); }
   }
@@ -1110,6 +1176,7 @@ function onHeard(words, raw, burst) {
       S.live.lastFirm = res.hits >= 4;
       if (res.global && S.live.track !== 'ok') toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
       S.live.lastAccept = now; S.live.everAccepted = true;
+      clockOnAccept();
       setTrack('ok');
       // velocitat de parla de l'actor (paraules/s), per preveure on és mentre Whisper encara transcriu
       // (comptant només el temps que parla: les pauses no compten)
@@ -1392,6 +1459,16 @@ function bindLiveUi() {
   $('#lv-exit').onclick = () => exitLive();
   $('#lv-page').onclick = () => { const n = parseInt(prompt(`Ves a la pàgina (1–${S.work.pages})`, S.page), 10); if (n) liveGo(n, 'tap'); };
   $('#lv-filter').onclick = () => openFilter();
+  $('#lc-exit').onclick = () => exitLive();
+  $('#lc-page').onclick = () => $('#lv-page').click();
+  $('#lc-count').onclick = () => openClockMenu();
+  $('#lc-start').onchange = (e) => { S.prefs.showStart = e.target.value; savePrefs(); renderClock(); };
+  $('#lc-int').onchange = (e) => { S.prefs.intervalMin = Math.max(1, Math.min(120, +e.target.value || 15)); savePrefs(); renderClock(); };
+  $('#lc-act').onclick = () => { const c = showClock(); setClock('act', c.ph === 'int' ? (c.act || 1) + 1 : c.ph === 'pre' ? 1 : c.act); $('#dlg-clock').close(); };
+  $('#lc-intv').onclick = () => { setClock('int'); $('#dlg-clock').close(); };
+  $('#lc-reset').onclick = () => { setClock('pre', 1); $('#dlg-clock').close(); };
+  $('#lc-listen').onclick = () => { setListenPaused(!S.live.paused); $('#dlg-clock').close(); };
+  $('#lc-exit2').onclick = () => { $('#dlg-clock').close(); exitLive(); };
   $('#lv-sync').onclick = () => {
     if (hub.role === 'follower' && !S.live.following) { S.live.following = true; updateBanner(); if (S.remote && S.remote.hash === S.work.hash) liveGo(S.remote.page, 'sync'); updateLiveHeader(); }
     else openSync();
@@ -1652,6 +1729,7 @@ async function openSettings() {
   refreshModel();
   whisperUi();
   batteryUi();
+  $('#st-sync-state').textContent = hub.role === 'off' ? 'Desactivada' : hub.role === 'principal' ? `Principal · ${hub.connectedCount} connectats` : `Seguint un altre dispositiu${hub.connectedCount ? '' : ' (desconnectat)'}`;
   const q = p.qlab;
   const nat = isNative();
   $('#ql-on').checked = q.enabled; $('#ql-host').value = q.host; $('#ql-port').value = nat ? q.udpPort : q.port; $('#ql-secure').checked = q.secure;
@@ -1826,6 +1904,7 @@ function bindSettingsUi() {
   const P = S.prefs;
   $('#st-name').oninput = (e) => { S.prefs.deviceName = e.target.value.trim(); hub.name = S.prefs.deviceName || hub.name; savePrefs(); };
   $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); refreshMics(); whisperUi(); };
+  $('#st-sync-open').onclick = () => { $('#dlg-settings').close(); openSync(); };
   $('#st-bat-req').onclick = () => { window.RegidorNative.requestBatteryFree(); setTimeout(batteryUi, 1500); };
   $('#st-bat-oem').onclick = () => window.RegidorNative.openOemBattery();
   $('#st-wh-dl').onclick = () => {

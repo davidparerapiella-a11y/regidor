@@ -101,6 +101,13 @@
     <button class="btn" id="lv-hide"><svg><use href="#i-full"/></svg><span class="hide-sm">Només el guió</span></button>
     <button class="btn" id="lv-exit" aria-label="Surt"><span class="hide-sm">Surt</span><svg class="show-sm"><use href="#i-x"/></svg></button>
   </header>
+  <!-- barra superior: sortir · rellotge · comptador (inici / acte / entreacte) · pàgina -->
+  <header class="cbar" id="lv-cbar">
+    <button class="cb-exit" id="lc-exit" aria-label="Surt"><svg><use href="#i-back"/></svg></button>
+    <div class="cb-now" id="lc-now">--:--:--</div>
+    <button class="cb-count" id="lc-count" data-ph="pre"><span class="k" id="lc-k">INICI</span><span class="v" id="lc-v">--:--</span></button>
+    <button class="cb-page" id="lc-page">1 / 1</button>
+  </header>
   <div class="banner" id="lv-banner" hidden></div>
   <main class="stage" id="lv-stage"><button class="track" id="lv-track" hidden data-state="search"><span class="tdot"></span><span>Buscant…</span></button></main>
   <button class="show-ui" id="lv-show" hidden aria-label="Mostra els controls"><svg><use href="#i-unfull"/></svg></button>
@@ -177,6 +184,10 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-mic-test">Prova el nivell</button><button class="btn sm" id="st-mic-refresh">Busca entrades</button></div>
       <p class="hint">Amb Whisper i Vosk pots triar l’entrada per cable (USB o jack) on hi arriben els micros d’escena. Amb Google, Android fa servir l’entrada activa del sistema: si connectes una interfície USB, normalment l’agafa sola.</p>
     </div>
+    <div class="card">
+      <span class="cap">Sincronització amb altres dispositius</span>
+      <div class="row"><span id="st-sync-state">—</span><button class="btn sm" id="st-sync-open">Obre</button></div>
+    </div>
     <div class="card" id="st-bat-card" hidden>
       <span class="cap">Bateria</span>
       <div class="row"><span id="st-bat">Comprovant…</span><button class="btn sm" id="st-bat-req">Treu les restriccions</button></div>
@@ -222,7 +233,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.17 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.18 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 
@@ -274,6 +285,21 @@
   <div class="dlg-b"><div class="filters" id="cl-types"></div><div id="cl-list"></div></div>
 </div></dialog>
 
+<dialog id="dlg-clock"><div class="dlg">
+  <div class="dlg-h"><h2>Funció</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
+  <div class="dlg-b">
+    <label class="row">Hora d’inici<input class="inp" type="time" id="lc-start" style="max-width:140px"></label>
+    <label class="row">Durada de l’entreacte (minuts)<input class="inp" type="number" min="1" max="120" id="lc-int" style="max-width:90px"></label>
+    <p class="hint" id="lc-state"></p>
+    <div class="cb-actions">
+      <button class="btn" id="lc-act">Comença l’acte ara</button>
+      <button class="btn" id="lc-intv">Comença l’entreacte ara</button>
+      <button class="btn" id="lc-reset">Torna al compte d’inici</button>
+      <button class="btn" id="lc-listen">Pausa l’escolta</button>
+      <button class="btn danger" id="lc-exit2">Surt del live</button>
+    </div>
+  </div>
+</div></dialog>
 <dialog id="dlg-filter"><div class="dlg">
   <div class="dlg-h"><h2>Stickers que veig</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
   <div class="dlg-b"><div class="filters" id="flt"></div><p class="hint">Només afecta aquest dispositiu.</p></div>
