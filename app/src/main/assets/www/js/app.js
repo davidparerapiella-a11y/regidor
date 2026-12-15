@@ -1,6 +1,6 @@
 // Regidor — guió de teatre en directe
 import * as db from './db.js';
-import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, pageSize, textLooksValid } from './pdfdoc.js';
+import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, pageSize, textLooksValid, TEXT_VERSION } from './pdfdoc.js';
 import { ocrCanvas } from './ocr.js';
 import { Sheet, CUE_TYPES, TYPE_KEYS, cueLabel } from './sheet.js';
 import { Book } from './book.js';
@@ -308,7 +308,7 @@ async function importPdf(file, meta = null) {
   const id = 'w' + uid();
   const w = {
     id, hash, title: (meta && meta.title) || file.name.replace(/\.pdf$/i, ''), pages, aspect: size.h / size.w,
-    kind: 'text', textPages: 0, cues: meta && meta.cues ? meta.cues : [], lastPage: 1, createdAt: Date.now(), updatedAt: Date.now(),
+    kind: 'text', textVer: TEXT_VERSION, textPages: 0, cues: meta && meta.cues ? meta.cues : [], lastPage: 1, createdAt: Date.now(), updatedAt: Date.now(),
     order: Math.min(0, ...S.works.filter((x) => !x.pinned).map((x) => x.order ?? 0)) - 1,
   };
   await db.put('pdfs', id, new Blob([bytes], { type: 'application/pdf' }));
@@ -406,6 +406,19 @@ async function fillMissingTexts(w) {
   let added = 0, bad = 0;
   for (const [n, lines] of Object.entries(S.texts)) {
     if (lines && lines.length && !textLooksValid(lines)) { delete S.texts[n]; await db.del('texts', `${w.id}:${n}`); bad++; }
+  }
+  // guions importats amb una versió anterior: tornem a llegir el text del PDF (ara amb cursiva/negreta)
+  if (w.kind === 'scan' && (w.textVer || 1) < TEXT_VERSION) { w.textVer = TEXT_VERSION; await db.put('works', w.id, w); }
+  if ((w.textVer || 1) < TEXT_VERSION && S.doc && w.kind !== 'scan') {
+    toast('Actualitzant el text del guió (només aquest cop)…', 4000);
+    let upd = 0;
+    for (let n = 1; n <= w.pages; n++) {
+      try {
+        const lines = await extractText(S.doc, n);
+        if (lines.reduce((a, l) => a + l.t.length, 0) >= 15 && textLooksValid(lines)) { S.texts[n] = lines; await db.put('texts', `${w.id}:${n}`, lines); upd++; }
+      } catch (e) { /* aquesta pàgina es queda com estava */ }
+    }
+    w.textVer = TEXT_VERSION; await db.put('works', w.id, w);
   }
   if (bad) {
     w.textPages = Object.keys(S.texts).length; w.ocrDone = false;

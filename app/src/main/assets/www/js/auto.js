@@ -67,9 +67,19 @@ export function buildIndex(texts, pageCount) {
       let skipName = 0;
       const mName = /^\s*([A-ZÀ-ÝÇ][\p{L}'’]{0,20}(?:\s+(?:[IVXl1]{1,4}|de|del|la|el)\b)?(?:\s+[A-ZÀ-ÝÇ][\p{L}'’]{0,20})?)\s*(?:\.\s*[-—–]|:|\.—)/u.exec(L.t);
       if (mName) skipName = mName[1].trim().split(/\s+/).length;
-      const lineStartsInside = depth > 0 || /^\s*\(/.test(L.t);
+      const lineStartsInside = depth > 0 || /^\s*\(/.test(L.t) || !!L.it;
+      // línia només en majúscules (nom de personatge sol, «ESCENA 1 – MAGATZEM», títol de cançó): no es diu
+      if (/^\s*[-–—]?\s*\d{1,3}\s*[-–—]?\s*$/.test(L.t) || /^\s*(p[àa]g(ina)?\.?\s*)?\d{1,3}\s*(\/|de)\s*\d{1,3}\s*$/i.test(L.t)) continue;   // número de pàgina
+      const letters = L.t.replace(/[^\p{L}]/gu, '');
+      if (letters.length && letters === letters.toUpperCase() && L.t.split(/\s+/).length <= 7 && !L.it) {
+        // «1-BON DIA», «3 - CANÇÓ DEL BAR»: comença una cançó → esperem la lletra
+        if (/^\s*\d+\s*[-–—.]\s*\p{L}/u.test(L.t)) { wait = 'music'; newTurn = true; }
+        else if (/^\s*(ESCENA|ACTE|QUADRE|PR[OÒ]LEG|EP[IÍ]LEG|ENTREACTE|INTERMEDI)\b/u.test(L.t)) newTurn = true;
+        continue;
+      }
       for (const w of words) {
         const raw = w.t;
+        if (w.it) { newTurn = true; continue; }   // en cursiva: acotació
         if (skipName > 0) { skipName--; const o2 = (raw.match(/\(/g) || []).length; if (o2 && !/\)/.test(raw)) depth = 1; continue; }
         const opens = (raw.match(/\(/g) || []).length;
         const closes = (raw.match(/\)/g) || []).length;
@@ -91,7 +101,7 @@ export function buildIndex(texts, pageCount) {
         }
       }
       // una acotació (línia sense text per dir) també separa torns; si parla de música, cal esperar
-      if (entry.first < 0 && (lineStartsInside || depth > 0)) {
+      if (entry.first < 0 && (lineStartsInside || depth > 0 || L.it)) {
         newTurn = true;
         if (MUSIC_RE.test(L.t)) wait = 'music';
       }

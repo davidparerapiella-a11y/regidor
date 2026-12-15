@@ -98,18 +98,32 @@ export function textLooksValid(lines) {
 }
 
 // Extreu el text d'una pàgina com a línies amb coordenades normalitzades (0..1)
+// v2: amb cursiva/negreta per paraula
+export const TEXT_VERSION = 2;
 export async function extractText(doc, n) {
   const page = await doc.getPage(n);
   const v = page.getViewport({ scale: 1 });
   const tc = await page.getTextContent();
+  // tipografia (cursiva = acotació, negreta = lletra de cançó en molts guions): cal carregar les fonts de la pàgina
+  const style = {};
+  try {
+    await page.getOperatorList();
+    for (const it of tc.items) {
+      if (!it.fontName || it.fontName in style) continue;
+      let f = null; try { f = page.commonObjs.get(it.fontName); } catch (e) { /* res */ }
+      const nm = String((f && f.name) || '');
+      style[it.fontName] = { it: !!(f && f.italic) || /italic|oblique|kursiv|-it\b/i.test(nm), b: !!(f && f.bold) || /bold|black|heavy/i.test(nm) };
+    }
+  } catch (e) { /* sense informació de tipografia */ }
   const frags = [];
   for (const it of tc.items) {
     if (!it.str || !it.str.trim()) continue;
+    const st = style[it.fontName] || {};
     const [a, b, c, d, e, f] = it.transform;
     const [x, y] = v.convertToViewportPoint(e, f);
     const fh = Math.hypot(c, d) || Math.hypot(a, b) || 10;
     const w = it.width || it.str.length * fh * 0.5;
-    frags.push({ s: it.str, x0: x / v.width, x1: (x + w) / v.width, y0: (y - fh) / v.height, y1: (y + fh * 0.2) / v.height, h: fh / v.height });
+    frags.push({ s: it.str, x0: x / v.width, x1: (x + w) / v.width, y0: (y - fh) / v.height, y1: (y + fh * 0.2) / v.height, h: fh / v.height, it: !!st.it, b: !!st.b });
   }
   return groupLines(frags);
 }
@@ -141,10 +155,15 @@ function groupLines(frags) {
       const len = f.s.length || 1;
       const re = /\S+/g; let m;
       while ((m = re.exec(f.s))) {
-        words.push({ t: m[0], x0: f.x0 + (f.x1 - f.x0) * (m.index / len), x1: f.x0 + (f.x1 - f.x0) * ((m.index + m[0].length) / len) });
+        const wd = { t: m[0], x0: f.x0 + (f.x1 - f.x0) * (m.index / len), x1: f.x0 + (f.x1 - f.x0) * ((m.index + m[0].length) / len) };
+        if (f.it) wd.it = 1;
+        if (f.b) wd.b = 1;
+        words.push(wd);
       }
     }
-    return { t: text.replace(/\s+/g, ' ').trim(), x0: L.frags[0].x0, x1: L.frags[L.frags.length - 1].x1, y0: L.y0, y1: L.y1, words };
+    const line = { t: text.replace(/\s+/g, ' ').trim(), x0: L.frags[0].x0, x1: L.frags[L.frags.length - 1].x1, y0: L.y0, y1: L.y1, words };
+    if (words.length && words.every((w) => w.it)) line.it = 1;
+    return line;
   }).filter((l) => l.t);
 }
 
