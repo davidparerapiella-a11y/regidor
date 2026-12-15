@@ -1362,6 +1362,7 @@ function updateQlBar() {
     const L = qlList(); const i = L.indexOf(c);
     for (const q of L.slice(i, i + 3)) qlab.query(qlab.cueNumberFor(q));
   }
+  $('#ql-auto-badge').hidden = !(S.prefs.qlab.fireOnAuto && S.live.mode === 'auto');
   const can = !!S.prefs.qlab.goEnabled && conn;
   $('#ql-go').disabled = !can || !c;
   $('#ql-panic').disabled = !can;
@@ -1666,7 +1667,7 @@ async function openSettings() {
   $('#st-noise').checked = p.noiseFilter !== false;
   $('#st-offline').checked = !!p.preferOffline;
   $('#st-engine').options[0].textContent = nat ? 'Android / Google (millor amb internet)' : 'Google (cal internet)';
-  $('#ql-pass').value = q.passcode; $('#ql-auto').checked = q.fireOnAuto; $('#ql-go-on').checked = !!q.goEnabled;
+  $('#ql-pass').value = q.passcode; $('#ql-auto').checked = q.fireOnAuto; $('#ql-go-on').checked = !!q.goEnabled; qlOptHints();
   $('#ql-body').hidden = !q.enabled;
   const grid = $('#ql-types');
   grid.replaceChildren();
@@ -1682,6 +1683,13 @@ async function openSettings() {
   $('#st-upd-go').hidden = !(updateInfo && updateInfo.available);
   settingsUpdateUi(false);
   $('#dlg-settings').showModal();
+}
+
+// el text de sota cada interruptor diu què passa ara mateix
+function qlOptHints() {
+  const q = S.prefs.qlab;
+  $('#ql-go-h').replaceChildren(el('b', {}, q.goEnabled ? 'Activat: ' : 'Desactivat: '), q.goEnabled ? 'pots disparar a mà amb els botons GO i Panic de l’app (o la barra d’espai).' : 'els botons GO i Panic surten en gris; només dispares des de QLab.');
+  $('#ql-auto-h').replaceChildren(el('b', {}, q.fireOnAuto ? 'Activat: ' : 'Desactivat: '), q.fireOnAuto ? 'en mode Automàtic, l’app dispara sola cada cue quan l’actor hi arriba.' : 'l’app no dispara mai sola.');
 }
 
 function saveQlab() { savePrefs(); qlab.configure(S.prefs.qlab); if (S.live) S.live.qlNext = -1; if (S.view === 'live') { updateQlBar(); redrawLiveCues(); } }
@@ -1860,8 +1868,8 @@ function bindSettingsUi() {
   $('#st-volkeys').onchange = (e) => { S.prefs.volumeKeys = e.target.checked; savePrefs(); };
   $('#ql-secure').onchange = (e) => { S.prefs.qlab.secure = e.target.checked; saveQlab(); };
   $('#ql-pass').onchange = (e) => { S.prefs.qlab.passcode = e.target.value; saveQlab(); };
-  $('#ql-auto').onchange = (e) => { S.prefs.qlab.fireOnAuto = e.target.checked; saveQlab(); updateLiveHeader && S.view === 'live' && updateLiveHeader(); };
-  $('#ql-go-on').onchange = (e) => { S.prefs.qlab.goEnabled = e.target.checked; saveQlab(); updateQlBar(); };
+  $('#ql-auto').onchange = (e) => { S.prefs.qlab.fireOnAuto = e.target.checked; saveQlab(); qlOptHints(); if (S.view === 'live') updateLiveHeader(); };
+  $('#ql-go-on').onchange = (e) => { S.prefs.qlab.goEnabled = e.target.checked; saveQlab(); qlOptHints(); updateQlBar(); };
   $('#st-filter').onclick = () => openFilter();
   $('#st-upd-check').onclick = () => settingsUpdateUi(true);
   $('#st-upd-go').onclick = () => { $('#dlg-settings').close(); doUpdate(); };

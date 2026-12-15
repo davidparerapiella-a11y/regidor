@@ -224,3 +224,13 @@ video.scan{width:100%;max-height:50vh;border-radius:12px;background:#000;object-
 #v-live.ql-on .auto-grid{display:none}
 #v-live.ql-on.mode-manual .lv-foot{display:none}
 .ql-name{font-weight:700}
+
+/* interruptors de les opcions de QLab */
+.sw{position:relative;flex:none;width:52px;height:30px}
+.sw input{position:absolute;inset:0;opacity:0;margin:0;width:100%;height:100%;cursor:pointer;z-index:1}
+.sw i{position:absolute;inset:0;border-radius:15px;background:#3A3D43;transition:background .15s}
+.sw i::after{content:'';position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+.sw input:checked+i{background:#34C759}
+.sw input:checked+i::after{transform:translateX(22px)}
+.ql-opt .hint b{color:#E6E7EA}
+.ql-auto{flex:none;padding:3px 8px;border-radius:5px;background:#34C759;color:#08280F;font:700 12px/1.2 -apple-system,"Helvetica Neue",Roboto,Arial,sans-serif;letter-spacing:.4px}
