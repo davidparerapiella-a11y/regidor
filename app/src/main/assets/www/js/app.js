@@ -915,7 +915,7 @@ function startAuto() {
   S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
   S.live.fired = new Set(S.live.anchors.filter((a) => a.idx <= S.live.follower.pos).map((a) => a.cue.id));
   S.live.lastAccept = 0; S.live.lastHeardChange = 0; S.live.lost = false;
-  S.live.pred = null; S.live.vpos = -1; S.live.qlabWait = new Map(); S.live.rate = 3; S.live.speakTotal = 0; S.live.speakAtAccept = 0;
+  S.live.pred = null; S.live.vpos = -1; S.live.qlabWait = new Map(); S.live.everAccepted = false; S.live.rate = 3; S.live.speakTotal = 0; S.live.speakAtAccept = 0;
   S.live.paused = false; $('#la-pause').classList.remove('on'); $('#la-pause').lastChild.textContent = 'Pausa l’escolta';
   S.live.nowCue = null;
   refreshCueStates(false);
@@ -997,6 +997,8 @@ function updateTrack() {
   const speaking = now - S.live.lastHeardChange < 3000;
   const f = S.live.follower;
   if (f.hintUntil && now < f.hintUntil) { setTrack('search', `Buscant a la pàg. ${S.page}`); return; }
+  // encara no ha començat l'obra (públic entrant): no és «perdut»
+  if (f.pos < 0 && !S.live.everAccepted) { setTrack('wait', 'Esperant l’inici'); return; }
   if (f.wait && sinceAccept > 2500) { setTrack('wait', f.wait.kind === 'music' ? '♪ Música · esperant el text' : 'Entreacte · esperant la part següent'); return; }
   if (sinceAccept < 6000) { setTrack('ok'); return; }
   if (!speaking) {
@@ -1004,6 +1006,10 @@ function updateTrack() {
     if (S.live.track === 'ok' || S.live.track === 'pause') setTrack('pause', 'Pausa · esperant text');
     return;
   }
+  // dins una cançó (lletra en negreta): la veu cantada amb la banda costa d'entendre; no és «perdut»
+  const toks = S.live.index.tokens;
+  const inSong = (i) => toks[i] && toks[i].b;
+  if (f.pos >= 0 && (inSong(f.pos) || inSong(f.pos + 1)) && sinceAccept > 4000) { setTrack('wait', '♪ Cançó · si cal, passa la pàgina a mà'); return; }
   if (sinceAccept < S.prefs.lostSecs * 1000) setTrack('search');
   else {
     if (S.live.track !== 'lost' && navigator.vibrate) navigator.vibrate([80, 60, 80]);
@@ -1053,7 +1059,7 @@ function onHeard(words, raw, burst) {
       S.live.lastJump = res.jump;
       S.live.lastFirm = res.hits >= 4;
       if (res.global && S.live.track !== 'ok') toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
-      S.live.lastAccept = now;
+      S.live.lastAccept = now; S.live.everAccepted = true;
       setTrack('ok');
       // velocitat de parla de l'actor (paraules/s), per preveure on és mentre Whisper encara transcriu
       // (comptant només el temps que parla: les pauses no compten)

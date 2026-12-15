@@ -74,7 +74,9 @@ export function buildIndex(texts, pageCount) {
       if (letters.length && letters === letters.toUpperCase() && L.t.split(/\s+/).length <= 7 && !L.it) {
         // «1-BON DIA», «3 - CANÇÓ DEL BAR»: comença una cançó → esperem la lletra
         if (/^\s*\d+\s*[-–—.]\s*\p{L}/u.test(L.t)) { wait = 'music'; newTurn = true; }
-        else if (/^\s*(ESCENA|ACTE|QUADRE|PR[OÒ]LEG|EP[IÍ]LEG|ENTREACTE|INTERMEDI)\b/u.test(L.t)) newTurn = true;
+        // «FI DEL PRIMER ACTE», «ENTREACTE», «DESCANS»: entreacte → esperem la part següent
+        else if (/^\s*(FI\s+(DEL?|DE\s+LA)\s+\S+\s+(ACTE|PART)|ENTREACTE|DESCANS|INTERMEDI|PAUSA)\b/u.test(L.t)) { wait = 'blank'; newTurn = true; }
+        else if (/^\s*(ESCENA|ACTE|QUADRE|PR[OÒ]LEG|EP[IÍ]LEG|PRIMER|SEGON|TERCER|PRIMERA|SEGONA|TERCERA)\b/u.test(L.t)) newTurn = true;
         continue;
       }
       for (const w of words) {
@@ -94,7 +96,7 @@ export function buildIndex(texts, pageCount) {
           if (newTurn && ti > 0) { turn++; newTurn = false; }
           if (wait && ti > 0) tokens[ti - 1].waitAfter = wait;
           wait = '';
-          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, line: li, x, x1: w.x1, turn });
+          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, line: li, x, x1: w.x1, turn, b: w.b ? 1 : 0 });
           if (entry.first < 0) entry.first = ti;
           entry.last = ti;
           entry.words.push(ti);
@@ -191,7 +193,7 @@ export class Follower {
     index.tokens.forEach((t, i) => { if (this.pageStart[t.page] === undefined) this.pageStart[t.page] = i; });
   }
   setTolerance(t) { this.tol = TOLERANCE[t] || TOLERANCE.mitjana; }
-  setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); this.lastAccept = Date.now(); this.lastProgress = Date.now(); this.pending = null; this.wait = null; if (this.pos >= 0) this.checkWait(); }
+  setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); this.lastAccept = Date.now(); this.lastProgress = Date.now(); this.pending = null; this.cands = []; this.wait = null; if (this.pos >= 0) this.checkWait(); }
   // L'usuari ha posat la pàgina a mà: durant una estona busquem primer aquí (no a tot el guió)
   hintPage(page) {
     const toks = this.index.tokens;
@@ -272,6 +274,7 @@ export class Follower {
     const lo = Math.max(0, this.pos - 40);
     const hi = Math.min(toks.length, Math.max(this.endOfPage(curPage + 2), this.pos + 600));
     let r = this.align(h, lo, hi);
+    const rLocal = r;
     let conf = r ? Math.min(1, r.raw / maxScore) : 0;
     let global = false;
     // si fa estona que no el trobem (i no ens han posat la pàgina a mà), el busquem a tot el guió
@@ -304,6 +307,11 @@ export class Follower {
         : st >= 3;
       if (!ok) accepted = false;
     }
+    // amb mal so: una cadena de pistes febles que avança com un actor també val
+    let chained = false;
+    if (!accepted && rLocal && this.pos >= 0 && this.chainAccept(rLocal, Date.now(), this.pos - 3, hi)) {
+      r = rLocal; global = false; accepted = true; chained = true;
+    }
     // Límit de velocitat: un actor no diu més de ~4 paraules per segon. Un salt més gran (s'han saltat text,
     // o ha estat soroll/riures que s'assemblen al guió) s'ha de CONFIRMAR amb una segona coincidència al mateix lloc.
     if (accepted && this.pos >= 0) {
@@ -323,9 +331,36 @@ export class Follower {
     // només compta com a «seguint» si avança: tornar a trobar les mateixes paraules velles no és seguir
     const progressed = accepted && (this.pos < 0 || r.idx > this.pos);
     const jump = accepted ? r.idx - this.pos : 0;
-    if (accepted) { this.pos = r.idx; this.checkWait(); }
+    if (accepted) { if (r.idx !== this.pos) this.cands = []; this.pos = r.idx; this.checkWait(); }
     if (progressed) { this.lastAccept = now; this.lastProgress = now; this.hintUntil = 0; }
     return { idx: r.idx, conf, accepted, progressed, jump, hits: r.hits, global, pending: !!this.pending };
+  }
+
+  // Cadena de pistes febles: amb mal so, cada frase coincideix poc, però si les coincidències van endavant
+  // al ritme d'un actor (0,4–6 paraules/s) durant uns segons, és que som aquí. L'atzar no fa cadenes així.
+  chainAccept(r, now, lo, hi) {
+    let C = (this.cands ||= []);
+    while (C.length && now - C[0].t > 45000) C.shift();
+    // només pistes per davant d'on som ara
+    C = this.cands = C.filter((c) => c.idx >= lo);
+    if (!r || r.hits < 2 || (r.strong || 0) < 1 || r.idx < lo || r.idx > hi) return false;
+    const last = C[C.length - 1];
+    if (last && now - last.t < 300) { if (r.hits > last.hits) { last.idx = r.idx; last.hits = r.hits; } }
+    else C.push({ t: now, idx: r.idx, hits: r.hits });
+    // millor cadena que acaba a la darrera pista
+    const n = C.length; const best = new Array(n), cnt = new Array(n);
+    for (let i = 0; i < n; i++) {
+      best[i] = C[i].hits; cnt[i] = 1;
+      for (let j = 0; j < i; j++) {
+        const dt = (C[i].t - C[j].t) / 1000, di = C[i].idx - C[j].idx;
+        if (dt < 0.3 || di < 2) continue;
+        const rate = di / dt;
+        if (rate > 6 || rate < 0.4) continue;
+        if (best[j] + C[i].hits > best[i]) { best[i] = best[j] + C[i].hits; cnt[i] = cnt[j] + 1; }
+      }
+    }
+    if (cnt[n - 1] >= 3 && best[n - 1] >= 8) { this.cands = [C[n - 1]]; return true; }
+    return false;
   }
 
   // som just abans d'una cançó o d'una pàgina en blanc (entreacte)? llavors esperem
@@ -340,24 +375,28 @@ export class Follower {
     const h = heard.slice(-14);
     const maxScore = 1.8 * Math.min(h.length, 10);
     const at = this.wait.at;
-    const r = this.align(h, at + 1, Math.min(toks.length, at + 140));
+    const r = this.align(h, at + 1, Math.min(toks.length, at + 400));
     if (!r) return null;
     const conf = Math.min(1, r.raw / maxScore);
-    // ha de ser el principi del que ve després (la primera rèplica), no qualsevol tros de més endavant
-    let accepted = r.start <= at + 30 && conf >= this.tol.thr - 0.04 && r.hits >= Math.max(3, this.tol.minHits) && (r.strong || 0) >= 2 && (r.fresh || 0) >= 2;
-    // s'han saltat la primera rèplica? una coincidència molt clara més endavant, confirmada per un segon resultat
-    if (!accepted && conf >= this.tol.thr + 0.1 && r.hits >= 6 && (r.strong || 0) >= 3) {
+    const ok = conf >= this.tol.thr - 0.06 && r.hits >= 3 && (r.strong || 0) >= 2 && (r.fresh || 0) >= 1;
+    let accepted = false;
+    // just després de la cançó / l'entreacte: com una coincidència normal
+    if (ok && r.start <= at + 40) accepted = true;
+    else if (this.chainAccept(r, now, at - 3, at + 400)) accepted = true;
+    // més endavant (s'han saltat text, o no s'ha entès el principi): cal un segon resultat que hi coincideixi
+    else if (ok) {
       const p = this.pending;
-      if (p && Math.abs(p.idx - r.idx) <= 25 && now - p.t >= 500 && now - p.t < 15000) accepted = true;
+      if (p && Math.abs(p.idx - r.idx) <= 30 && r.idx >= p.idx - 3 && now - p.t >= 500 && now - p.t < 20000) accepted = true;
       else this.pending = { idx: r.idx, t: now };
     }
     const jump = accepted ? r.idx - this.pos : 0;
     if (accepted) {
-      this.pos = r.idx; this.lastAccept = now; this.lastProgress = now; this.hintUntil = 0; this.pending = null;
+      this.pos = r.idx; this.lastAccept = now; this.lastProgress = now; this.hintUntil = 0; this.pending = null; this.cands = [];
       this.wait = null; this.checkWait();
     }
-    return { idx: r.idx, conf, accepted, progressed: accepted, jump, hits: r.hits, global: false, pending: false, waiting: true };
+    return { idx: r.idx, conf, accepted, progressed: accepted, jump, hits: r.hits, global: false, pending: !!this.pending, waiting: true };
   }
+
 }
 
 // Paraules del guió (amb accents i apòstrofs, com les escriu el model) per limitar el reconeixement
