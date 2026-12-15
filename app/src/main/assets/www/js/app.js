@@ -45,6 +45,8 @@ const PREF_DEFAULTS = {
 
 const hub = new SyncHub();
 const qlab = new QLab();
+let updateInfo = null;   // darrera versió trobada a GitHub
+const ready = new Map(); // pàgines ja pintades: `${id}:${n}:${px}` -> canvas
 let book = null;
 let editSheet = null;
 let engine = null;
@@ -67,12 +69,20 @@ async function sha(bytes) {
 
 function savePrefs() { db.setPref('prefs', S.prefs); }
 
-let saveTimer;
+let saveTimer, savePending = null;
+function flushSave() {
+  clearTimeout(saveTimer);
+  const w = savePending; savePending = null;
+  if (w) return db.put('works', w.id, w);
+}
 function saveWork(w = S.work, { broadcast = true } = {}) {
   if (!w) return;
   w.updatedAt = Date.now();
+  // si canviem d'obra abans de desar, la pendent es desa ara
+  if (savePending && savePending !== w) flushSave();
+  savePending = w;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => db.put('works', w.id, w), 250);
+  saveTimer = setTimeout(flushSave, 250);
   if (broadcast && hub.connectedCount) hub.broadcast({ type: 'cues', hash: w.hash, cues: w.cues, at: w.updatedAt });
 }
 
@@ -390,6 +400,13 @@ function updateLibProgress(id, w) {
 async function openWork(id, mode, page) {
   const w = await db.get('works', id);
   if (!w) return;
+  flushSave();
+  // canvi d'obra: alliberem el PDF i les pàgines de l'anterior
+  if (S.work && S.work.id !== id) {
+    const prev = S.work.id;
+    for (const k of [...ready.keys()]) if (k.startsWith(prev + ':')) ready.delete(k);
+    if (!S.ocr.running) closeDoc(prev);
+  }
   S.work = w;
   S.doc = await openDoc(w.id, () => getPdfBytes(w.id));
   S.texts = {};
@@ -411,11 +428,10 @@ async function fillMissingTexts(w) {
   if (w.kind === 'scan' && (w.textVer || 1) < TEXT_VERSION) { w.textVer = TEXT_VERSION; await db.put('works', w.id, w); }
   if ((w.textVer || 1) < TEXT_VERSION && S.doc && w.kind !== 'scan') {
     toast('Actualitzant el text del guió (només aquest cop)…', 4000);
-    let upd = 0;
     for (let n = 1; n <= w.pages; n++) {
       try {
         const lines = await extractText(S.doc, n);
-        if (lines.reduce((a, l) => a + l.t.length, 0) >= 15 && textLooksValid(lines)) { S.texts[n] = lines; await db.put('texts', `${w.id}:${n}`, lines); upd++; }
+        if (lines.reduce((a, l) => a + l.t.length, 0) >= 15 && textLooksValid(lines)) { S.texts[n] = lines; await db.put('texts', `${w.id}:${n}`, lines); }
       } catch (e) { /* aquesta pàgina es queda com estava */ }
     }
     w.textVer = TEXT_VERSION; await db.put('works', w.id, w);
@@ -460,7 +476,15 @@ function fit(stage, n) {
 }
 
 // Pinta la pàgina n en una full; síncron si ja està renderitzada
-const ready = new Map(); // `${id}:${n}:${px}` -> canvas
+// només les 8 darreres: una pàgina a 3,2K ocupa ~16 MB i en una funció llarga s'acumularien
+function remember(key, src) {
+  ready.delete(key); ready.set(key, src);
+  while (ready.size > 8) {
+    const k = ready.keys().next().value; const old = ready.get(k); ready.delete(k);
+    // el canvas el pot fer servir encara el pdfdoc (la seva memòria cau): no el buidem, només el deixem anar
+    void old;
+  }
+}
 function pxFor(W) { return Math.max(200, Math.round((W * DPR()) / 50) * 50); }
 function paintSheet(sheet, n, decorate) {
   const w = S.work;
@@ -468,16 +492,16 @@ function paintSheet(sheet, n, decorate) {
   const key = `${w.id}:${n}:${px}`;
   sheet.page = n;
   const finish = (src) => { if (sheet.page !== n) return; sheet.draw(src, n); decorate && decorate(sheet, n); };
-  if (ready.has(key)) { finish(ready.get(key)); return Promise.resolve(); }
+  if (ready.has(key)) { const src = ready.get(key); remember(key, src); finish(src); return Promise.resolve(); }
   sheet.blank(n); decorate && decorate(sheet, n);
-  return renderPage(S.doc, w.id, n, px).then((src) => { ready.set(key, src); if (ready.size > 6) ready.delete(ready.keys().next().value); finish(src); }).catch(() => {});
+  return renderPage(S.doc, w.id, n, px).then((src) => { remember(key, src); finish(src); }).catch(() => {});
 }
 function preload(n, W) {
   const px = pxFor(W);
   for (const k of [n + 1, n - 1, n + 2]) {
     if (k < 1 || k > S.work.pages) continue;
     const key = `${S.work.id}:${k}:${px}`;
-    if (!ready.has(key)) renderPage(S.doc, S.work.id, k, px).then((src) => ready.set(key, src)).catch(() => {});
+    if (!ready.has(key)) renderPage(S.doc, S.work.id, k, px).then((src) => remember(key, src)).catch(() => {});
   }
 }
 
@@ -649,6 +673,12 @@ function updateRef() {
   const ref = $('#ce-ref');
   ref.replaceChildren();
   if (duplicates().has(c.id)) ref.append(el('div', { class: 'warn' }, `⚠ Ja hi ha un altre ${cueLabel(c)} en aquesta obra.`));
+  // a QLab només va el número: dos tipus amb el mateix número serien el mateix cue
+  const qn = S.prefs.qlab.enabled ? qlab.cueNumberFor(c) : null;
+  if (qn != null) {
+    const clash = S.work.cues.find((o) => o.id !== c.id && o.type !== c.type && String(qlab.cueNumberFor(o)) === String(qn));
+    if (clash) ref.append(el('div', { class: 'warn' }, `⚠ A QLab, ${cueLabel(c)} i ${cueLabel(clash)} serien el mateix cue «${qn}». Canvia el número o posa una plantilla (p. ex. «S{n}») a Configuració › QLab.`));
+  }
   if (t) ref.append('Entra a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'));
   else ref.append(S.work.kind === 'scan' && S.work.textPages < S.work.pages ? 'El text d’aquesta pàgina encara s’està llegint (OCR).' : 'No hi ha text en aquesta posició: el mode automàtic farà servir la línia més propera.');
 }
@@ -759,7 +789,7 @@ function layoutLive() {
 
 function decorateLive(sheet, n) {
   const sb = S.prefs.qlab.enabled ? qlStandby() : null;
-  sheet.renderCues(cuesOn(n), { visible: new Set(S.prefs.visible), states: S.live.states, label: qlLabel, standbyId: sb && sb.id });
+  sheet.renderCues(cuesOn(n), { visible: new Set(S.prefs.visible), states: S.live.states, standbyId: sb && sb.id });
   if (S.live.mode === 'auto' && S.live.follower && S.live.follower.pos >= 0) {
     const tk = S.live.index.tokens[Math.max(S.live.follower.pos, S.live.vpos ?? -1)];
     const L = tk && S.live.index.lines[tk.line];
@@ -837,7 +867,8 @@ async function requestWake() {
     wakeLock.addEventListener('release', () => { wakeLock = null; if (document.visibilityState === 'visible') setTimeout(requestWake, 1000); });
   } catch (e) { setTimeout(requestWake, 5000); }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') requestWake(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') requestWake(); else flushSave(); });
+window.addEventListener('pagehide', () => flushSave());
 ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (!wakeLock) requestWake(); }, { passive: true }));
 setInterval(() => { if (!wakeLock) requestWake(); }, 15000);
 
@@ -877,13 +908,13 @@ function longPressSticker(target) {
     S.live.qlabFired.delete(c.id);
     qlab.playhead(qlab.cueNumberFor(c));
     toast(`Standby: ${qlab.cueNumberFor(c)}`);
-    updateQlBar(); book.redraw && book.redraw();
+    updateQlBar(); redrawLiveCues();
   } else toast(`${cueLabel(c)}${c.desc ? ' · ' + c.desc : ''}`);
   return true;
 }
 
 function flashGo(c) {
-  const f = el('div', { class: 'go-flash', style: `background:${CUE_TYPES[c.type].color}` }, 'GO ' + qlLabel(c));
+  const f = el('div', { class: 'go-flash', style: `background:${CUE_TYPES[c.type].color}` }, 'GO ' + cueLabel(c));
   document.body.append(f);
   setTimeout(() => f.remove(), 1700);
 }
@@ -947,7 +978,13 @@ function startAuto() {
 function startEngine() {
   const onWords = (words, raw, burst) => onHeard(words, raw, burst);
   const onStatus = (st, msg) => {
-    if (st === 'error') { setListen('lost', msg); toast(msg, 4500); }
+    if (st === 'error') {
+      // un error que es repeteix (el vigilant reinicia el motor) només s'avisa un cop per minut
+      if (/^Whisper:/.test(msg) && !/descarrega/.test(msg)) msg += ' · Si es repeteix: Configuració › Model de veu › Esborra i torna’l a descarregar.';
+      setListen('lost', msg);
+      const now = Date.now();
+      if (msg !== S.live.lastErr || now - (S.live.lastErrAt || 0) > 60000) { toast(msg, 4500); S.live.lastErr = msg; S.live.lastErrAt = now; }
+    }
     else if (st === 'warn') { setListen('lost', msg); }
     else if (st === 'listening') { if (!S.live.heardAny) setListen('on', `Escoltant (${S.live.engineName})`); }
     else if (st === 'loading') setListen('loading', msg);
@@ -1014,15 +1051,15 @@ function updateTrack() {
   if (f.pos < 0 && !S.live.everAccepted) { setTrack('wait', 'Esperant l’inici'); return; }
   if (f.wait && sinceAccept > 2500) { setTrack('wait', f.wait.kind === 'music' ? '♪ Música · esperant el text' : 'Entreacte · esperant la part següent'); return; }
   if (sinceAccept < 6000) { setTrack('ok'); return; }
+  // dins una cançó (lletra en negreta): la veu cantada amb la banda costa d'entendre; no és «perdut»
+  const toks = S.live.index.tokens;
+  const inSong = (i) => toks[i] && toks[i].b;
+  if (f.pos >= 0 && (inSong(f.pos) || inSong(f.pos + 1)) && sinceAccept > 4000) { setTrack('wait', '♪ Cançó · si cal, passa la pàgina a mà'); return; }
   if (!speaking) {
     // una pausa llarga no és perdre's: mantenim on érem
     if (S.live.track === 'ok' || S.live.track === 'pause') setTrack('pause', 'Pausa · esperant text');
     return;
   }
-  // dins una cançó (lletra en negreta): la veu cantada amb la banda costa d'entendre; no és «perdut»
-  const toks = S.live.index.tokens;
-  const inSong = (i) => toks[i] && toks[i].b;
-  if (f.pos >= 0 && (inSong(f.pos) || inSong(f.pos + 1)) && sinceAccept > 4000) { setTrack('wait', '♪ Cançó · si cal, passa la pàgina a mà'); return; }
   if (sinceAccept < S.prefs.lostSecs * 1000) setTrack('search');
   else {
     if (S.live.track !== 'lost' && navigator.vibrate) navigator.vibrate([80, 60, 80]);
@@ -1061,7 +1098,7 @@ function onHeard(words, raw, burst) {
   lastMatch = now;
   const f = S.live.follower;
   if (!f) return;
-  const res = f.match(words);
+  const res = f.match(words, !!burst);
   // ha arribat text que no és del guió (riures, soroll, improvisació): la predicció s'atura aquí
   if (!burst && S.live.pred && (!res || !res.accepted)) S.live.pred.frozen = true;
   if (!res) return;
@@ -1270,10 +1307,6 @@ function sendQlab(c) {
 // cues que van a QLab, en l'ordre del guió
 function qlList() {
   return S.work.cues.filter((c) => qlab.cueNumberFor(c) != null).sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
-}
-function qlLabel(c) {
-  // amb QLab, el sticker només diu el número de cue (el nom i les notes vénen de QLab)
-  return S.prefs.qlab.enabled && qlab.cueNumberFor(c) != null ? qlab.cueNumberFor(c) : cueLabel(c);
 }
 // el cue en standby: el següent després de l'últim GO (com el playhead de QLab);
 // si t'has mogut lluny de la pàgina, es torna a situar on ets
@@ -1651,7 +1684,7 @@ async function openSettings() {
   $('#dlg-settings').showModal();
 }
 
-function saveQlab() { savePrefs(); qlab.configure(S.prefs.qlab); }
+function saveQlab() { savePrefs(); qlab.configure(S.prefs.qlab); if (S.live) S.live.qlNext = -1; if (S.view === 'live') { updateQlBar(); redrawLiveCues(); } }
 
 async function refreshMics() {
   const sel = $('#st-mic');
@@ -1842,7 +1875,6 @@ function bindSettingsUi() {
 }
 
 // ---------------- ACTUALITZACIONS ----------------
-let updateInfo = null;
 async function autoCheckUpdate(force = false) {
   if (!window.RegidorNative || !window.RegidorNative.downloadUpdate) return null;
   const last = await db.getPref('updCheck', 0);
@@ -1933,7 +1965,13 @@ async function init() {
   requestWake();
   setTimeout(() => { if (S.view !== 'live') autoCheckUpdate(); }, 4000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.view === 'lib') autoCheckUpdate(); });
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    if (window.RegidorNative) {
+      // a l'APK els fitxers ja són dins l'app: sense service worker (podria servir la versió anterior després d'actualitzar)
+      navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
+      if (window.caches) caches.keys().then((ks) => ks.filter((k) => k.startsWith('regidor-v')).forEach((k) => caches.delete(k))).catch(() => {});
+    } else navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* res */ }
   window.__regidorBack = () => {
     const dlg = document.querySelector('dialog[open]');

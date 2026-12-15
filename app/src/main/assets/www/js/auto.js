@@ -227,9 +227,13 @@ export class Follower {
     let best = null;
     for (let i = 1; i <= n; i++) {
       cur[0] = 0; curHits[0] = 0;
+      // la mateixa paraula del guió surt moltes vegades: la semblança es calcula un sol cop per paraula sentida
+      const memo = new Map();
+      const hw = h[i - 1], hph = hp[i - 1];
       for (let j = 1; j <= m; j++) {
         const tk = toks[lo + j - 1];
-        const s = sim(h[i - 1], tk.w, hp[i - 1], tk.p);
+        let s = memo.get(tk.w);
+        if (s === undefined) { s = sim(hw, tk.w, hph, tk.p); memo.set(tk.w, s); }
         let v = prev[j - 1] + s, hv = prevHits[j - 1] + (s > 0 ? 1 : 0);
         const firm = s >= 1.5; // idèntica, sona igual o quasi idèntica
         let nv = prevNew[j - 1] + (firm && lo + j - 1 > pos && tk.s ? 1 : 0);
@@ -259,7 +263,8 @@ export class Follower {
   }
 
   // heard: paraules normalitzades (les últimes)
-  match(heard) {
+  // noGlobal: per als trossos intermedis d'una mateixa frase (la cerca a tot el guió és cara; un cop per frase n'hi ha prou)
+  match(heard, noGlobal = false) {
     const toks = this.index.tokens;
     if (!toks.length || heard.length < 2) return null;
     if (this.wait) return this.matchWait(heard);
@@ -278,7 +283,7 @@ export class Follower {
     let conf = r ? Math.min(1, r.raw / maxScore) : 0;
     let global = false;
     // si fa estona que no el trobem (i no ens han posat la pàgina a mà), el busquem a tot el guió
-    if ((this.pos < 0 || sinceAccept > 4000) && !hinted && (!r || conf < this.tol.thr + 0.1)) {
+    if (!noGlobal && (this.pos < 0 || sinceAccept > 4000) && !hinted && (!r || conf < this.tol.thr + 0.1)) {
       const g = this.align(h, 0, toks.length);
       const gc = g ? Math.min(1, g.raw / maxScore) : 0;
       if (g && gc > conf + 0.05) { r = g; conf = gc; global = true; }
@@ -308,9 +313,8 @@ export class Follower {
       if (!ok) accepted = false;
     }
     // amb mal so: una cadena de pistes febles que avança com un actor també val
-    let chained = false;
     if (!accepted && rLocal && this.pos >= 0 && this.chainAccept(rLocal, Date.now(), this.pos - 3, hi)) {
-      r = rLocal; global = false; accepted = true; chained = true;
+      r = rLocal; global = false; accepted = true;
     }
     // Límit de velocitat: un actor no diu més de ~4 paraules per segon. Un salt més gran (s'han saltat text,
     // o ha estat soroll/riures que s'assemblen al guió) s'ha de CONFIRMAR amb una segona coincidència al mateix lloc.

@@ -55,6 +55,7 @@ export function renderPage(doc, id, n, pxW) {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, c.width, c.height);
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    page.cleanup();
     return c;
   })();
   p.catch(() => renders.delete(key));
@@ -107,6 +108,8 @@ export async function extractText(doc, n) {
   // tipografia (cursiva = acotació, negreta = lletra de cançó en molts guions): cal carregar les fonts de la pàgina
   const style = {};
   try {
+    // (només si hi ha text: carregar les fonts implica carregar també les imatges de la pàgina)
+    if (!tc.items.some((it) => it.str && it.str.trim())) throw 0;
     await page.getOperatorList();
     for (const it of tc.items) {
       if (!it.fontName || it.fontName in style) continue;
@@ -125,6 +128,7 @@ export async function extractText(doc, n) {
     const w = it.width || it.str.length * fh * 0.5;
     frags.push({ s: it.str, x0: x / v.width, x1: (x + w) / v.width, y0: (y - fh) / v.height, y1: (y + fh * 0.2) / v.height, h: fh / v.height, it: !!st.it, b: !!st.b });
   }
+  try { page.cleanup(); } catch (e) { /* res */ }
   return groupLines(frags);
 }
 
