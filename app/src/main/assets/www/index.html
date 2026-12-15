@@ -125,6 +125,19 @@
       </div>
     </div>
   </footer>
+  <!-- QLab: GO · cue en standby (número, nom i notes de QLab) · Panic -->
+  <div class="ql-bar" id="lv-ql" hidden>
+    <button class="ql-go" id="ql-go" aria-label="GO">GO</button>
+    <div class="ql-panel" id="ql-panel">
+      <div class="ql-top">
+        <span class="ql-num" id="ql-sb-num">—</span>
+        <span class="ql-name" id="ql-sb-name">Cap cue en standby</span>
+        <span class="ql-conn" id="ql-conn" title="Connexió amb QLab"></span>
+      </div>
+      <div class="ql-notes" id="ql-sb-notes"></div>
+    </div>
+    <button class="ql-panic" id="ql-panic" aria-label="Panic">Panic</button>
+  </div>
 </section>
 
 <!-- ============ DIÀLEGS ============ -->
@@ -190,8 +203,8 @@
         <label class="row"><span id="ql-port-l">Port del pont</span><input class="inp" id="ql-port" type="number" style="max-width:110px"></label>
         <label class="row">Connexió segura (wss)<input type="checkbox" id="ql-secure"></label>
         <label class="row">Contrasenya OSC de QLab<input class="inp" id="ql-pass" placeholder="(cap)"></label>
-        <label class="row">Dispara en mode automàtic<input type="checkbox" id="ql-auto"></label>
-        <label class="row">Dispara mantenint premut un sticker<input type="checkbox" id="ql-long"></label>
+        <label class="row"><span>Activa GO i Panic<small class="hint" style="display:block">Els botons GO i Panic de l’app disparen QLab. Si no, surten en gris.</small></span><input type="checkbox" id="ql-go-on"></label>
+        <label class="row"><span>Dispara les cues automàticament<small class="hint" style="display:block">En mode automàtic, l’app dispara cada cue quan l’actor hi arriba.</small></span><input type="checkbox" id="ql-auto"></label>
         <span class="cap" style="margin-top:6px">Quins tipus envia i número de cue a QLab</span>
         <div class="types-grid" id="ql-types"></div>
         <p class="hint">{n} és el número del sticker. Ex.: amb «S{n}», el sticker SQ 7 dispara el cue S7 de QLab.</p>
@@ -199,7 +212,7 @@
         <div class="log" id="ql-log"></div>
         <p class="hint" id="ql-bridge-note">Des del navegador cal el pont instal·lat al Mac de QLab (carpeta bridge).</p>
         <p class="hint" id="ql-native-note" hidden>L’app envia OSC per UDP directament a QLab (no cal cap pont). A QLab: Workspace Settings › Network › OSC per UDP, port 53000.</p>
-        <p class="hint">Per seguretat, cada funció cal <b>armar</b> QLab des del botó «QLab» de la pantalla Live.</p>
+        <p class="hint">Al Live: mantén premut un sticker per posar-lo en standby. Els stickers mostren el número de cue de QLab i les notes es llegeixen de QLab.</p>
       </div>
     </div>
     <div class="card" id="st-upd-card" hidden>
@@ -208,7 +221,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.13 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.14 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 

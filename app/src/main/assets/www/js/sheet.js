@@ -61,7 +61,7 @@ export class Sheet {
 
   // cues: llista de cues d'aquesta pàgina
   renderCues(cues, opts = {}) {
-    const { visible = null, selectedId = null, states = null } = opts;
+    const { visible = null, selectedId = null, states = null, label = null, standbyId = null } = opts;
     const fs = Math.max(10, Math.min(18, this.W * 0.022));
     const frag = document.createDocumentFragment();
     for (const c of cues) {
@@ -70,6 +70,7 @@ export class Sheet {
       const d = document.createElement('div');
       d.className = 'stk';
       if (c.id === selectedId) d.classList.add('sel');
+      if (c.id === standbyId) d.classList.add('qsb');
       const st = states && states.get(c.id);
       if (st) d.classList.add(st);
       d.dataset.id = c.id;
@@ -81,7 +82,7 @@ export class Sheet {
       const go = document.createElement('span');
       go.className = 'go'; go.textContent = 'GO';
       const lb = document.createElement('span');
-      lb.textContent = cueLabel(c);
+      lb.textContent = label ? label(c) : cueLabel(c);
       d.append(go, lb);
       frag.append(d);
     }

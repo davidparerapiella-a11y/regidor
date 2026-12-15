@@ -48,8 +48,8 @@ export const QLAB_DEFAULTS = {
   udpPort: 53000,
   secure: true,
   passcode: '',
-  fireOnAuto: true,
-  fireOnLongPress: true,
+  goEnabled: false,     // els botons GO i Panic de l'app disparen QLab
+  fireOnAuto: false,    // en mode automàtic, l'app dispara les cues sola
   types: {
     LX: { on: false, tpl: '{n}' },
     SQ: { on: true, tpl: '{n}' },
@@ -68,7 +68,8 @@ export class QLab extends EventTarget {
   constructor() {
     super(); this.cfg = structuredClone(QLAB_DEFAULTS); this.ws = null; this.status = 'off'; this.log = [];
     // respostes de QLab quan l'enviament és directe per UDP (APK)
-    window.__regidorOsc = (b64) => { try { this.dispatchEvent(new CustomEvent('reply', { detail: oscParse(fromB64(b64).buffer) })); } catch (e) { /* res */ } };
+    this.info = new Map();   // número de cue → { name, notes } tal com els té QLab
+    window.__regidorOsc = (b64) => { try { this.onReply(oscParse(fromB64(b64).buffer)); } catch (e) { /* res */ } };
     window.__regidorOscError = (msg) => this.setStatus('error', msg);
   }
 
@@ -99,7 +100,7 @@ export class QLab extends EventTarget {
       ws.onopen = () => { this.setStatus('connected'); if (this.cfg.passcode) this.raw('/connect', [this.cfg.passcode]); };
       ws.onmessage = (e) => {
         if (typeof e.data === 'string') return;
-        try { const m = oscParse(e.data); this.dispatchEvent(new CustomEvent('reply', { detail: m })); } catch (er) { /* res */ }
+        try { this.onReply(oscParse(e.data)); } catch (er) { /* res */ }
       };
       ws.onclose = () => {
         if (this.ws !== ws) return;
@@ -112,7 +113,64 @@ export class QLab extends EventTarget {
 
   disconnect() { clearTimeout(this.retry); const ws = this.ws; this.ws = null; if (ws) try { ws.close(); } catch (e) { /* res */ } this.setStatus('off'); }
 
-  raw(address, args = []) {
+  // QLab respon a les consultes amb /reply/cue/{n}/name|notes i un JSON {status, data};
+  // si estem subscrits (/updates 1), també avisa quan es mou el playhead o canvia un cue
+  onReply(m) {
+    this.dispatchEvent(new CustomEvent('reply', { detail: m }));
+    const a = String(m.address || '');
+    // el playhead (standby) de QLab s'ha mogut: demanem el número d'aquell cue
+    let u = /^\/update\/workspace\/[^/]+\/cueList\/[^/]+\/playbackPosition$/.exec(a);
+    if (u) { const id = m.args[0]; if (id) this.raw(`/cue_id/${id}/number`, [], true); else this.dispatchEvent(new CustomEvent('playhead', { detail: { number: null } })); return; }
+    // un cue ha canviat d'estat (p. ex. s'ha disparat): mirem si el nostre standby està en marxa
+    u = /^\/update\/workspace\/[^/]+\/cue_id\/[^/]+$/.exec(a);
+    if (u) { this.dispatchEvent(new CustomEvent('cuechange')); return; }
+    if (/^\/reply\/cue_id\/[^/]+\/number$/.test(a)) {
+      try { const j = JSON.parse(m.args[0]); if (j.status === 'ok') this.dispatchEvent(new CustomEvent('playhead', { detail: { number: String(j.data) } })); } catch (e) { /* res */ }
+      return;
+    }
+    const r = /^\/reply\/cue\/([^/]+)\/isRunning$/.exec(a);
+    if (r) {
+      try { const j = JSON.parse(m.args[0]); if (j.status === 'ok' && j.data) this.dispatchEvent(new CustomEvent('running', { detail: { number: decodeURIComponent(r[1]) } })); } catch (e) { /* res */ }
+      return;
+    }
+    const mm = /\/cue\/([^/]+)\/(name|notes)$/.exec(m.address || '');
+    if (!mm || !String(m.address).startsWith('/reply')) return;
+    let data = null;
+    try { const j = JSON.parse(m.args[0]); if (j.status && j.status !== 'ok') return; data = j.data; } catch (e) { data = m.args[0]; }
+    const num = decodeURIComponent(mm[1]);
+    const cur = this.info.get(num) || {};
+    cur[mm[2]] = typeof data === 'string' ? data.trim() : '';
+    cur.ok = true;
+    this.info.set(num, cur);
+    this.dispatchEvent(new CustomEvent('info', { detail: { num } }));
+  }
+
+  // demana a QLab el nom i les notes d'un cue (com a molt un cop cada 30 s, o sempre si force)
+  query(num, force) {
+    if (num == null || !this.cfg.enabled) return;
+    const k = String(num);
+    const cur = this.info.get(k) || {};
+    if (!force && cur.asked && Date.now() - cur.asked < 30000) return;
+    cur.asked = Date.now(); this.info.set(k, cur);
+    this.raw(`/cue/${k}/name`, [], true);
+    this.raw(`/cue/${k}/notes`, [], true);
+  }
+
+  panic() { return this.raw('/panic') ? '/panic' : false; }
+
+  // rebre de QLab els canvis de playhead i de cues (cal renovar-ho de tant en tant: UDP no té connexió)
+  subscribe() {
+    clearInterval(this.subT);
+    if (!this.cfg.enabled || !this.cfg.host) return;
+    const go = () => this.raw('/updates', [1], true);
+    go(); this.subT = setInterval(go, 25000);
+  }
+  unsubscribe() { clearInterval(this.subT); this.raw('/updates', [0], true); }
+  // posa el playhead de QLab en aquest cue (sense disparar-lo)
+  playhead(num) { return num != null && this.raw(`/playhead/${num}`, [], true); }
+  isRunning(num) { if (num != null) this.raw(`/cue/${num}/isRunning`, [], true); }
+
+  raw(address, args = [], quiet = false) {
     if (isNative()) {
       if (!this.cfg.enabled || !this.cfg.host) return false;
       const send = (a, g) => window.RegidorNative.oscSend(this.cfg.host, +this.cfg.udpPort || 53000, toB64(oscMessage(a, g)));
@@ -123,9 +181,11 @@ export class QLab extends EventTarget {
       if (this.cfg.passcode && address !== '/connect') this.ws.send(oscMessage('/connect', [this.cfg.passcode]));
       this.ws.send(oscMessage(address, args));
     }
-    this.log.unshift({ t: new Date(), address });
-    this.log = this.log.slice(0, 30);
-    this.dispatchEvent(new CustomEvent('sent', { detail: { address } }));
+    if (!quiet) {
+      this.log.unshift({ t: new Date(), address });
+      this.log = this.log.slice(0, 30);
+      this.dispatchEvent(new CustomEvent('sent', { detail: { address } }));
+    }
     return true;
   }
 
@@ -138,7 +198,7 @@ export class QLab extends EventTarget {
   fire(cue) {
     const num = this.cueNumberFor(cue);
     if (num == null) return null;
-    const address = `/cue/${num}/start`;
+    const address = `/go/${num}`;
     return this.raw(address) ? address : false;
   }
 

@@ -199,3 +199,28 @@ video.scan{width:100%;max-height:50vh;border-radius:12px;background:#000;object-
 .track[data-state=muted] .tdot{background:#5E6470}
 .track[data-state=muted]{background:rgba(40,44,52,.92)}
 #la-pause.on{background:#2A2E36;color:var(--acc);border-color:var(--acc)}
+
+/* ---------- barra QLab (aspecte semblant a QLab) ---------- */
+.ql-bar{flex:none;display:flex;align-items:stretch;gap:12px;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:#1C1D20;border-top:1px solid #2C2E33}
+.ql-bar[hidden]{display:none}
+.ql-go{flex:none;width:112px;min-height:84px;border-radius:10px;border:3px solid #34C759;background:linear-gradient(#5B5E63,#44474C 55%,#3A3D41);color:#ECEDEF;font:300 40px/1 -apple-system,"Helvetica Neue",Roboto,Arial,sans-serif;letter-spacing:1px;box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 2px 6px rgba(0,0,0,.5);text-shadow:0 1px 1px rgba(0,0,0,.4);transition:background .12s,border-color .12s,transform .06s}
+.ql-go:active:not(:disabled){transform:scale(.97)}
+.ql-go.fired{background:linear-gradient(#3DDC67,#24A947);border-color:#7DF29C;color:#08280F}
+.ql-go:disabled{border-color:#4A4C51;color:#7A7D83;background:linear-gradient(#45474B,#36383C);box-shadow:none;opacity:.55}
+.ql-panel{flex:1;min-width:0;border-radius:10px;background:#2A2B2F;border:1px solid #3A3C41;box-shadow:inset 0 1px 3px rgba(0,0,0,.45);padding:10px 14px;display:flex;flex-direction:column;gap:6px;overflow:hidden}
+.ql-top{display:flex;align-items:center;gap:10px;min-width:0}
+.ql-num{flex:none;min-width:44px;padding:3px 10px;border-radius:6px;background:var(--qc,#555);color:#111;font:700 20px/1.2 -apple-system,"Helvetica Neue",Roboto,Arial,sans-serif;text-align:center}
+.ql-name{flex:1;min-width:0;color:#F2F3F5;font:600 22px/1.25 -apple-system,"Helvetica Neue",Roboto,Arial,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ql-conn{flex:none;width:10px;height:10px;border-radius:50%;background:#C0392B;box-shadow:0 0 0 2px rgba(0,0,0,.3)}
+.ql-conn.on{background:#34C759}
+.ql-notes{color:#B4B7BD;font:400 15px/1.35 -apple-system,"Helvetica Neue",Roboto,Arial,sans-serif;white-space:pre-wrap;overflow:auto;max-height:3.2em}
+.ql-notes:empty{display:none}
+.ql-panic{flex:none;width:72px;border-radius:10px;border:2px solid #C0392B;background:linear-gradient(#4A2B2B,#3A2222);color:#FF8A80;font:600 15px/1 -apple-system,"Helvetica Neue",Roboto,Arial,sans-serif;text-transform:uppercase;letter-spacing:.5px}
+.ql-panic:active:not(:disabled){background:#C0392B;color:#fff}
+.ql-panic:disabled{border-color:#4A4C51;color:#7A7D83;background:#36383C;opacity:.55}
+.stk.qsb{outline:3px solid #34C759;outline-offset:2px}
+@media (max-width:560px){.ql-go{width:84px;min-height:72px;font-size:32px}.ql-panic{width:58px;font-size:12px}.ql-name{font-size:18px}}
+#v-live.ql-on #lv-manual{display:none}
+#v-live.ql-on .auto-grid{display:none}
+#v-live.ql-on.mode-manual .lv-foot{display:none}
+.ql-name{font-weight:700}

@@ -719,7 +719,8 @@ function enterLive() {
   // el model de veu es va carregant mentre mires el guió: l'automàtic arrencarà a l'instant
   if (useWhisper()) { try { const st = whisperStatus(); if (st && st.ready) window.RegidorNative.whisperPreload(); } catch (e) { /* res */ } }
   S.live.start = Date.now();
-  S.live.qlabFired = new Set();
+  S.live.qlabFired = new Set(); S.live.qlNext = -1; S.live.qlPinned = false;
+  if (S.prefs.qlab.enabled) qlab.subscribe();
   S.live.following = true;
   S.live.states = new Map();
   if (!book) {
@@ -757,7 +758,8 @@ function layoutLive() {
 }
 
 function decorateLive(sheet, n) {
-  sheet.renderCues(cuesOn(n), { visible: new Set(S.prefs.visible), states: S.live.states });
+  const sb = S.prefs.qlab.enabled ? qlStandby() : null;
+  sheet.renderCues(cuesOn(n), { visible: new Set(S.prefs.visible), states: S.live.states, label: qlLabel, standbyId: sb && sb.id });
   if (S.live.mode === 'auto' && S.live.follower && S.live.follower.pos >= 0) {
     const tk = S.live.index.tokens[Math.max(S.live.follower.pos, S.live.vpos ?? -1)];
     const L = tk && S.live.index.lines[tk.line];
@@ -802,13 +804,14 @@ function updateLiveHeader() {
   sc.style.color = hub.role === 'off' ? 'var(--mu)' : hub.connectedCount ? 'var(--okt)' : 'var(--bad)';
   const qc = $('#lv-qlab');
   qc.hidden = !S.prefs.qlab.enabled;
-  qc.classList.toggle('armed', S.live.qlabArmed);
+  qc.classList.toggle('armed', !!(S.prefs.qlab.fireOnAuto && S.live.mode === 'auto'));
   qc.querySelector('.dot').style.background = qlab.status === 'connected' ? 'var(--ok)' : 'var(--bad)';
-  qc.lastChild.textContent = S.live.qlabArmed ? 'QLab ARMAT' : 'QLab';
+  qc.lastChild.textContent = S.prefs.qlab.fireOnAuto && S.live.mode === 'auto' ? 'QLab AUTO' : 'QLab';
 }
 
 function updateLiveFooter() {
   if (S.view !== 'live') return;
+  updateQlBar();
   const cs = cuesOn(S.page).filter((c) => S.prefs.visible.includes(c.type));
   const first = cs[0];
   $('#lm-color').style.background = first ? CUE_TYPES[first.type].color : '#2A2E36';
@@ -845,6 +848,8 @@ function exitLive() {
   setHidden(false);
   clearInterval(clockTimer);
   S.live.qlabArmed = false;
+  if (S.prefs.qlab.enabled) qlab.unsubscribe();
+  $('#lv-ql').hidden = true;
   show('lib'); loadWorks();
 }
 
@@ -864,15 +869,21 @@ function longPressSticker(target) {
   if (!d) return false;
   const c = S.work.cues.find((q) => q.id === d.dataset.id);
   if (!c) return false;
-  if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnLongPress) {
-    const r = qlab.fire(c);
-    if (r) { flashGo(c); toast(`→ QLab ${r}`); if (S.live.qlabFired) S.live.qlabFired.add(c.id); } else if (r === null) toast(`${cueLabel(c)} no s’envia a QLab (tipus desactivat)`); else toast('QLab no està connectat');
+  if (S.prefs.qlab.enabled && qlab.cueNumberFor(c) != null) {
+    // com a QLab: seleccionar un cue el posa en standby (el GO el dispararà)
+    const L = qlList();
+    S.live.qlNext = L.findIndex((q) => q.id === c.id);
+    S.live.qlPinned = true;
+    S.live.qlabFired.delete(c.id);
+    qlab.playhead(qlab.cueNumberFor(c));
+    toast(`Standby: ${qlab.cueNumberFor(c)}`);
+    updateQlBar(); book.redraw && book.redraw();
   } else toast(`${cueLabel(c)}${c.desc ? ' · ' + c.desc : ''}`);
   return true;
 }
 
 function flashGo(c) {
-  const f = el('div', { class: 'go-flash', style: `background:${CUE_TYPES[c.type].color}` }, 'GO ' + cueLabel(c));
+  const f = el('div', { class: 'go-flash', style: `background:${CUE_TYPES[c.type].color}` }, 'GO ' + qlLabel(c));
   document.body.append(f);
   setTimeout(() => f.remove(), 1700);
 }
@@ -894,7 +905,9 @@ function setMode(m, silent) {
   $('#lv-manual').hidden = m !== 'manual';
   $('#lv-auto').hidden = m !== 'auto';
   $('#lv-track').hidden = m !== 'auto';
+  $('#v-live').classList.toggle('mode-manual', m === 'manual');
   S.live.track = null;
+  if (S.view === 'live' && S.work) { updateLiveHeader(); if (S.prefs.qlab.enabled) requestAnimationFrame(() => layoutLive()); }
   if (m === 'auto') startAuto();
   else { S.live.follower = null; S.live.states = new Map(); if (book && S.work && S.view === 'live') paintSheet(book.top, S.page, decorateLive); }
 }
@@ -1181,7 +1194,7 @@ function refreshCueStates(fire, jump = 0) {
       if (t == null || a.idx > f.pos) continue;
       S.live.qlabWait.delete(a.cue.id);
       if (Date.now() - t < 8000 && jump <= 60) sendQlab(a.cue);
-      else if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnAuto) toast(`QLab: ${cueLabel(a.cue)} NO enviat (confirmat massa tard). Mantén premut el sticker per enviar-lo.`, 5000);
+      else if (S.prefs.qlab.enabled && S.prefs.qlab.fireOnAuto) toast(`QLab: ${cueLabel(a.cue)} NO enviat (confirmat massa tard): és en standby, prem GO si toca.`, 5000);
     }
     // les que fa massa estona que esperen, fora
     for (const [id, t] of S.live.qlabWait) if (Date.now() - t > 8000) S.live.qlabWait.delete(id);
@@ -1240,17 +1253,96 @@ function goCue(c, predicted) {
 }
 
 function sendQlab(c) {
-  if (S.prefs.qlab.enabled && S.live.qlabArmed && S.prefs.qlab.fireOnAuto && qlab.cueNumberFor(c) != null) {
+  if (S.prefs.qlab.enabled && S.prefs.qlab.fireOnAuto && qlab.cueNumberFor(c) != null) {
     if (S.live.qlabFired.has(c.id)) {
       // ja enviat en aquesta funció: no el repetim
     } else if (!S.live.lastFirm) {
-      toast(`QLab: ${cueLabel(c)} NO enviat (seguiment poc segur). Mantén premut el sticker per enviar-lo.`, 5000);
+      toast(`QLab: ${cueLabel(c)} NO enviat (seguiment poc segur): és en standby, prem GO si toca.`, 5000);
       if (navigator.vibrate) navigator.vibrate([60, 40, 60, 40, 60]);
     } else {
       const r = qlab.fire(c);
-      if (r) { S.live.qlabFired.add(c.id); toast(`→ QLab ${r}`, 1500); }
+      if (r) { qlFired(c); toast(`→ QLab ${r}`, 1500); }
     }
   }
+}
+
+// ---------------- QLab: GO · standby · Panic ----------------
+// cues que van a QLab, en l'ordre del guió
+function qlList() {
+  return S.work.cues.filter((c) => qlab.cueNumberFor(c) != null).sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
+}
+function qlLabel(c) {
+  // amb QLab, el sticker només diu el número de cue (el nom i les notes vénen de QLab)
+  return S.prefs.qlab.enabled && qlab.cueNumberFor(c) != null ? qlab.cueNumberFor(c) : cueLabel(c);
+}
+// el cue en standby: el següent després de l'últim GO (com el playhead de QLab);
+// si t'has mogut lluny de la pàgina, es torna a situar on ets
+function qlStandby() {
+  if (!S.work || !S.live.qlabFired) return null;
+  const L = qlList();
+  if (!L.length) return null;
+  let i = S.live.qlNext ?? -1;
+  const off = (c) => c.page < S.page - 1 || c.page > S.page + 1;
+  if (i < 0 || i >= L.length || off(L[i]) && !S.live.qlPinned) {
+    const f = S.live.follower;
+    if (S.live.mode === 'auto' && f && f.pos >= 0) {
+      const at = new Map(S.live.anchors.map((a) => [a.cue.id, a.idx]));
+      i = L.findIndex((c) => !S.live.qlabFired.has(c.id) && (at.get(c.id) ?? -1) >= f.pos - 2);
+    } else i = L.findIndex((c) => c.page >= S.page && !S.live.qlabFired.has(c.id));
+    if (i >= 0 && off(L[i]) && L[i].page < S.page) i = -1;
+  }
+  S.live.qlNext = i;
+  return i >= 0 ? L[i] : null;
+}
+function qlFired(c) {
+  S.live.qlabFired.add(c.id);
+  const L = qlList();
+  S.live.qlNext = L.findIndex((q) => q.id === c.id) + 1;
+  if (S.live.qlNext >= L.length) S.live.qlNext = L.length;
+  S.live.qlPinned = false;
+  const g = $('#ql-go'); g.classList.add('fired'); setTimeout(() => g.classList.remove('fired'), 450);
+  updateQlBar(); redrawLiveCues();
+}
+function redrawLiveCues() { if (S.view === 'live' && book && book.top) decorateLive(book.top, S.page); }
+function updateQlBar() {
+  const bar = $('#lv-ql');
+  const on = !!(S.prefs.qlab.enabled && S.view === 'live' && S.work);
+  // amb QLab, la barra de QLab substitueix el peu de cues (a l'automàtic queda la línia d'escolta)
+  $('#v-live').classList.toggle('ql-on', on);
+  if (bar.hidden === on) { bar.hidden = !on; if (S.view === 'live') requestAnimationFrame(() => layoutLive()); }
+  if (!on) return;
+  const c = qlStandby();
+  const conn = qlab.status === 'connected';
+  $('#ql-conn').classList.toggle('on', conn);
+  const num = $('#ql-sb-num'), name = $('#ql-sb-name'), notes = $('#ql-sb-notes');
+  if (!c) {
+    num.textContent = '—'; num.style.setProperty('--qc', '#555');
+    name.textContent = qlList().length ? 'Final de la llista de cues' : 'Cap cue de QLab en aquest guió';
+    notes.textContent = '';
+  } else {
+    const n = qlab.cueNumberFor(c);
+    const inf = qlab.info.get(String(n)) || {};
+    num.textContent = n; num.style.setProperty('--qc', CUE_TYPES[c.type].color);
+    name.textContent = inf.name || (inf.ok ? '(sense nom)' : (c.desc || cueLabel(c)));
+    notes.textContent = inf.notes || '';
+    // demanem a QLab el nom i les notes d'aquest i dels propers
+    const L = qlList(); const i = L.indexOf(c);
+    for (const q of L.slice(i, i + 3)) qlab.query(qlab.cueNumberFor(q));
+  }
+  const can = !!S.prefs.qlab.goEnabled && conn;
+  $('#ql-go').disabled = !can || !c;
+  $('#ql-panic').disabled = !can;
+}
+function qlGo() {
+  if (!S.prefs.qlab.goEnabled) return;
+  const c = qlStandby();
+  if (!c) return;
+  const r = qlab.fire(c);
+  if (r) { qlFired(c); flashGo(c); } else toast('QLab no està connectat');
+}
+function qlPanic() {
+  if (!S.prefs.qlab.goEnabled) return;
+  if (qlab.panic()) { toast('PANIC → QLab', 1500); if (navigator.vibrate) navigator.vibrate(80); } else toast('QLab no està connectat');
 }
 
 function bindLiveUi() {
@@ -1271,15 +1363,47 @@ function bindLiveUi() {
     else openSync();
   };
   $('#lv-qlab').onclick = () => {
-    if (!S.live.qlabArmed) {
-      if (qlab.status !== 'connected') { toast(isNative() ? 'Configura la IP del Mac de QLab a Configuració.' : 'QLab no està connectat. Revisa el pont a Configuració.'); return; }
-      if (!confirm('Armar QLab?\nEl Regidor enviarà els cues a QLab (en mode automàtic i/o mantenint premut un sticker).')) return;
-    }
-    S.live.qlabArmed = !S.live.qlabArmed; updateLiveHeader();
+    if (qlab.status !== 'connected') { toast(isNative() ? 'Configura la IP del Mac de QLab a Configuració.' : 'QLab no està connectat. Revisa el pont a Configuració.'); return; }
+    // torna a llegir de QLab els noms i les notes
+    for (const c of qlList()) qlab.query(qlab.cueNumberFor(c), true);
+    toast('Llegint noms i notes de QLab…', 1500);
   };
+  $('#ql-go').onclick = qlGo;
+  // barra d'espai / pedal Bluetooth = GO (com a QLab)
+  document.addEventListener('keydown', (e) => {
+    if (S.view !== 'live' || e.repeat || e.target.closest('input,textarea,select,dialog')) return;
+    if (e.code === 'Space' && S.prefs.qlab.enabled && S.prefs.qlab.goEnabled) { e.preventDefault(); qlGo(); }
+  });
+  $('#ql-panic').onclick = qlPanic;
+  qlab.addEventListener('info', () => { updateQlBar(); redrawLiveCues(); });
+  // QLab ha mogut el seu standby (GO des del Mac, un comandament, o el nostre GO): el seguim
+  qlab.addEventListener('playhead', (e) => {
+    if (S.view !== 'live' || !S.work) return;
+    const n = e.detail.number; if (n == null) return;
+    const L = qlList();
+    const i = L.findIndex((c) => String(qlab.cueNumberFor(c)) === n);
+    if (i < 0) return;   // aquest cue de QLab no és al guió: mantenim el nostre standby
+    const cur = S.live.qlNext ?? -1;
+    if (i > cur && cur >= 0) for (const c of L.slice(cur, i)) S.live.qlabFired.add(c.id);   // els d'abans ja s'han disparat
+    S.live.qlNext = i; S.live.qlPinned = true;
+    updateQlBar(); redrawLiveCues();
+  });
+  // un cue de QLab ha canviat: si és el nostre standby i està en marxa, s'ha disparat des de QLab
+  let ccT = 0;
+  qlab.addEventListener('cuechange', () => {
+    if (S.view !== 'live' || Date.now() - ccT < 250) return;
+    ccT = Date.now();
+    const c = qlStandby(); if (c) qlab.isRunning(qlab.cueNumberFor(c));
+  });
+  qlab.addEventListener('running', (e) => {
+    const c = qlStandby();
+    if (c && String(qlab.cueNumberFor(c)) === e.detail.number) { qlFired(c); flashGo(c); }
+  });
+  qlab.addEventListener('status', () => updateQlBar());
   window.addEventListener('keydown', (e) => {
     if (S.view !== 'live' || e.target.closest('input,textarea,select') || document.querySelector('dialog[open]')) return;
-    if (['ArrowRight', 'PageDown', 'ArrowDown', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); book.turn(1, 'key'); }
+    const spaceIsGo = e.key === ' ' && S.prefs.qlab.enabled && S.prefs.qlab.goEnabled;
+    if (!spaceIsGo && ['ArrowRight', 'PageDown', 'ArrowDown', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); book.turn(1, 'key'); }
     if (['ArrowLeft', 'PageUp', 'ArrowUp', 'Backspace'].includes(e.key)) { e.preventDefault(); book.turn(-1, 'key'); }
   });
 }
@@ -1509,7 +1633,7 @@ async function openSettings() {
   $('#st-noise').checked = p.noiseFilter !== false;
   $('#st-offline').checked = !!p.preferOffline;
   $('#st-engine').options[0].textContent = nat ? 'Android / Google (millor amb internet)' : 'Google (cal internet)';
-  $('#ql-pass').value = q.passcode; $('#ql-auto').checked = q.fireOnAuto; $('#ql-long').checked = q.fireOnLongPress;
+  $('#ql-pass').value = q.passcode; $('#ql-auto').checked = q.fireOnAuto; $('#ql-go-on').checked = !!q.goEnabled;
   $('#ql-body').hidden = !q.enabled;
   const grid = $('#ql-types');
   grid.replaceChildren();
@@ -1703,8 +1827,8 @@ function bindSettingsUi() {
   $('#st-volkeys').onchange = (e) => { S.prefs.volumeKeys = e.target.checked; savePrefs(); };
   $('#ql-secure').onchange = (e) => { S.prefs.qlab.secure = e.target.checked; saveQlab(); };
   $('#ql-pass').onchange = (e) => { S.prefs.qlab.passcode = e.target.value; saveQlab(); };
-  $('#ql-auto').onchange = (e) => { S.prefs.qlab.fireOnAuto = e.target.checked; saveQlab(); };
-  $('#ql-long').onchange = (e) => { S.prefs.qlab.fireOnLongPress = e.target.checked; saveQlab(); };
+  $('#ql-auto').onchange = (e) => { S.prefs.qlab.fireOnAuto = e.target.checked; saveQlab(); updateLiveHeader && S.view === 'live' && updateLiveHeader(); };
+  $('#ql-go-on').onchange = (e) => { S.prefs.qlab.goEnabled = e.target.checked; saveQlab(); updateQlBar(); };
   $('#st-filter').onclick = () => openFilter();
   $('#st-upd-check').onclick = () => settingsUpdateUi(true);
   $('#st-upd-go').onclick = () => { $('#dlg-settings').close(); doUpdate(); };
@@ -1713,7 +1837,7 @@ function bindSettingsUi() {
   $('#dlg-settings').addEventListener('close', () => { if (meterStream) micTest(); if (testEngine) speechTest(); });
   qlab.addEventListener('status', qlabStatusUi);
   qlab.addEventListener('sent', qlabStatusUi);
-  qlab.addEventListener('reply', (e) => { toast('QLab respon: ' + e.detail.address); });
+  qlab.addEventListener('reply', (e) => { if (/^\/reply\/version/.test(e.detail.address)) toast('QLab respon ✓'); });
   void P;
 }
 
@@ -1788,6 +1912,8 @@ async function init() {
       window.RegidorNative.requestBatteryFree();
     }, 1500);
   }
+  // 1.14: QLab sense «armar»: GO/Panic i dispar automàtic són opcions de Configuració; comencem desactivats
+  if (!saved.m21) { S.prefs.qlab.goEnabled = false; S.prefs.qlab.fireOnAuto = false; S.prefs.m21 = true; savePrefs(); }
   // 1.8: Whisper és el motor per defecte a l'app Android
   if (!saved.m18) { if (hasWhisper()) S.prefs.engine = 'whisper'; S.prefs.m18 = true; savePrefs(); }
   hub.name = S.prefs.deviceName || 'Dispositiu';
@@ -1831,7 +1957,7 @@ async function init() {
     } catch (e) { toast('No s’ha pogut obrir el PDF'); }
   };
   if (window.RegidorNative) { const n = window.RegidorNative.pendingIncoming(); if (n) window.__regidorIncoming(n); }
-  window.__regidor = { S, hub, qlab, book: () => book, importPdf, openWork, liveGo, onHeard };
+  window.__regidor = { S, hub, qlab, book: () => book, importPdf, openWork, liveGo, onHeard, updateQlBar, redrawLiveCues };
 }
 
 init();
