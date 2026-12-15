@@ -206,9 +206,9 @@
         <label class="row">Contrasenya OSC de QLab<input class="inp" id="ql-pass" placeholder="(cap)"></label>
         <label class="row ql-opt"><span><b>GO manual des de l’app</b><small class="hint" id="ql-go-h" style="display:block"></small></span><span class="sw"><input type="checkbox" id="ql-go-on"><i></i></span></label>
         <label class="row ql-opt"><span><b>GO automàtic</b><small class="hint" id="ql-auto-h" style="display:block"></small></span><span class="sw"><input type="checkbox" id="ql-auto"><i></i></span></label>
-        <span class="cap" style="margin-top:6px">Quins tipus envia i número de cue a QLab</span>
-        <div class="types-grid" id="ql-types"></div>
-        <p class="hint">{n} és el número del sticker. Ex.: amb «S{n}», el sticker SQ 7 dispara el cue S7 de QLab.</p>
+        <span class="cap" style="margin-top:6px">Quines etiquetes mouen QLab</span>
+        <div class="ql-types" id="ql-types"></div>
+        <p class="hint">El número de l’etiqueta és el número de cue de QLab: l’etiqueta 9 fa «GO 9», sigui del tipus que sigui. Desactiva els tipus que no són teus (p. ex. moviments d’altres persones): es veuen al guió però no toquen QLab.</p>
         <div class="row"><span id="ql-status">Desconnectat</span><button class="btn sm" id="ql-test">Prova</button></div>
         <div class="log" id="ql-log"></div>
         <p class="hint" id="ql-bridge-note">Des del navegador cal el pont instal·lat al Mac de QLab (carpeta bridge).</p>
@@ -222,7 +222,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.16 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.17 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 

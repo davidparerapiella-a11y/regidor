@@ -234,3 +234,7 @@ video.scan{width:100%;max-height:50vh;border-radius:12px;background:#000;object-
 .sw input:checked+i::after{transform:translateX(22px)}
 .ql-opt .hint b{color:#E6E7EA}
 .ql-auto{flex:none;padding:3px 8px;border-radius:5px;background:#34C759;color:#08280F;font:700 12px/1.2 -apple-system,"Helvetica Neue",Roboto,Arial,sans-serif;letter-spacing:.4px}
+.ql-types{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}
+.ql-types label{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:10px;background:#1C1D21;border:1px solid #2C2E33}
+.ql-types .sw-type{padding:3px 8px;border-radius:6px;color:#111;font-weight:800}
+.ql-types .nm{flex:1;min-width:0;color:#C9CCD2;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

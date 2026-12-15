@@ -192,7 +192,9 @@ export class QLab extends EventTarget {
   cueNumberFor(cue) {
     const t = this.cfg.types[cue.type];
     if (!t || !t.on) return null;
-    return (t.tpl || '{n}').replace('{n}', cue.num).replace('{t}', cue.type);
+    // el número de l'etiqueta és el número de cue de QLab
+    const n = String(cue.num ?? '').trim();
+    return n ? n : null;
   }
 
   fire(cue) {

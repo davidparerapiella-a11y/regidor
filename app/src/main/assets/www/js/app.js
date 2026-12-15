@@ -677,7 +677,7 @@ function updateRef() {
   const qn = S.prefs.qlab.enabled ? qlab.cueNumberFor(c) : null;
   if (qn != null) {
     const clash = S.work.cues.find((o) => o.id !== c.id && o.type !== c.type && String(qlab.cueNumberFor(o)) === String(qn));
-    if (clash) ref.append(el('div', { class: 'warn' }, `⚠ A QLab, ${cueLabel(c)} i ${cueLabel(clash)} serien el mateix cue «${qn}». Canvia el número o posa una plantilla (p. ex. «S{n}») a Configuració › QLab.`));
+    if (clash) ref.append(el('div', { class: 'warn' }, `⚠ A QLab, ${cueLabel(c)} i ${cueLabel(clash)} serien el mateix cue «${qn}». Canvia el número d’un dels dos.`));
   }
   if (t) ref.append('Entra a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'));
   else ref.append(S.work.kind === 'scan' && S.work.textPages < S.work.pages ? 'El text d’aquesta pàgina encara s’està llegint (OCR).' : 'No hi ha text en aquesta posició: el mode automàtic farà servir la línia més propera.');
@@ -1673,11 +1673,9 @@ async function openSettings() {
   grid.replaceChildren();
   for (const k of TYPE_KEYS) {
     const t = q.types[k];
-    const cb = el('input', { type: 'checkbox', style: 'width:22px;height:22px;accent-color:var(--ok)' }); cb.checked = t.on;
-    const tpl = el('input', { class: 'inp', value: t.tpl, placeholder: '{n}' });
+    const cb = el('input', { type: 'checkbox' }); cb.checked = t.on;
     cb.onchange = () => { t.on = cb.checked; saveQlab(); };
-    tpl.oninput = () => { t.tpl = tpl.value || '{n}'; saveQlab(); };
-    grid.append(el('span', { class: 'sw-type', style: `background:${CUE_TYPES[k].color}` }, k), tpl, cb);
+    grid.append(el('label', {}, el('span', { class: 'sw-type', style: `background:${CUE_TYPES[k].color}` }, k), el('span', { class: 'nm' }, CUE_TYPES[k].name), el('span', { class: 'sw' }, cb, el('i'))));
   }
   qlabStatusUi();
   $('#st-upd-go').hidden = !(updateInfo && updateInfo.available);
@@ -1952,6 +1950,8 @@ async function init() {
       window.RegidorNative.requestBatteryFree();
     }, 1500);
   }
+  // 1.17: el número del sticker és el número de cue de QLab (sense plantilles)
+  if (!saved.m22) { for (const k of Object.keys(S.prefs.qlab.types)) S.prefs.qlab.types[k].tpl = '{n}'; S.prefs.m22 = true; savePrefs(); }
   // 1.14: QLab sense «armar»: GO/Panic i dispar automàtic són opcions de Configuració; comencem desactivats
   if (!saved.m21) { S.prefs.qlab.goEnabled = false; S.prefs.qlab.fireOnAuto = false; S.prefs.m21 = true; savePrefs(); }
   // 1.8: Whisper és el motor per defecte a l'app Android
