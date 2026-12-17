@@ -2,7 +2,7 @@
 import * as db from './db.js';
 import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, pageSize, textLooksValid, TEXT_VERSION } from './pdfdoc.js';
 import { ocrCanvas } from './ocr.js';
-import { Sheet, CUE_TYPES, TYPE_KEYS, cueLabel } from './sheet.js';
+import { Sheet, CUE_TYPES, TYPE_KEYS, ACTIONS, isIntervalAction, cueLabel } from './sheet.js';
 import { Book } from './book.js';
 import { buildIndex, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, WhisperEngine, hasWhisper, whisperStatus, WHISPER_MODEL_URL, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
 import { SyncHub, qrSvg, QrScanner } from './sync.js';
@@ -689,7 +689,7 @@ function buildPalette() {
   for (const k of TYPE_KEYS) {
     const t = CUE_TYPES[k];
     const b = el('button', { 'data-type': k, 'aria-label': t.name },
-      el('span', { class: 'pv', style: `background:${t.color}` }, el('i', {}, 'GO'), k), t.short);
+      el('span', { class: 'pv' + (t.action ? ' act' : ''), style: `background:${t.color}` }, el('i', {}, 'GO'), t.action ? 'TELÓ' : k), t.short);
     pal.append(b);
   }
   pal.onpointerdown = (e) => {
@@ -724,6 +724,7 @@ function buildPalette() {
 }
 
 function nextNum(type) {
+  if (type === 'ACC') return 'TELÓ OBRE';
   let max = 0;
   for (const c of S.work.cues) if (c.type === type) { const v = parseFloat(c.num); if (!isNaN(v)) max = Math.max(max, Math.floor(v)); }
   return String(max + 1);
@@ -803,10 +804,21 @@ function openCueEditor(id) {
   seg.replaceChildren(...TYPE_KEYS.map((k) => {
     const b = el('button', { 'data-t': k, class: k === c.type ? 'on' : '' }, k);
     if (k === c.type) b.style.background = CUE_TYPES[k].color;
-    b.onclick = () => { pushUndo(); c.type = k; saveWork(); openCueEditor(id); };
+    b.onclick = () => {
+      pushUndo();
+      if ((k === 'ACC') !== (c.type === 'ACC')) c.num = nextNum(k);
+      c.type = k; saveWork(); openCueEditor(id);
+    };
     return b;
   }));
   $('#ce-num').value = c.num; $('#ce-desc').value = c.desc || '';
+  // acció: el «número» és un text (amb accions preparades)
+  const act = c.type === 'ACC';
+  $('#ce-num-t').textContent = act ? 'Acció' : 'Número';
+  $('#ce-num-l').style.width = act ? '180px' : '80px';
+  $('#ce-num').setAttribute('inputmode', act ? 'text' : 'decimal');
+  const acts = $('#ce-acts'); acts.hidden = !act;
+  if (act) acts.replaceChildren(...ACTIONS.map((a) => el('button', { class: a === c.num ? 'on' : '', onclick: () => { pushUndo(); c.num = a; saveWork(); openCueEditor(id); } }, a)));
   updateRef();
   decorateEdit(editSheet, S.page);
 }
@@ -829,6 +841,7 @@ function updateRef() {
 function duplicates() {
   const seen = new Map(), dup = new Set();
   for (const c of S.work.cues) {
+    if (c.type === 'ACC') continue; // «TELÓ OBRE» pot sortir moltes vegades
     const k = c.type + ' ' + String(c.num).trim();
     if (seen.has(k)) { dup.add(c.id); dup.add(seen.get(k)); } else seen.set(k, c.id);
   }
@@ -878,7 +891,7 @@ function bindEditUi() {
   $('#ce-num').oninput = (e) => {
     const c = S.work.cues.find((q) => q.id === S.edit.selected); if (!c) return;
     if (!numTimer) pushUndo();
-    c.num = e.target.value.trim(); saveWork(); decorateEdit(editSheet, S.page); updateRef();
+    c.num = c.type === 'ACC' ? e.target.value.toUpperCase().trim() : e.target.value.trim(); saveWork(); decorateEdit(editSheet, S.page); updateRef();
     clearTimeout(numTimer); numTimer = setTimeout(() => { numTimer = null; }, 1500);
   };
   $('#ce-desc').oninput = (e) => { const c = S.work.cues.find((q) => q.id === S.edit.selected); if (!c) return; c.desc = e.target.value; saveWork(); };
@@ -1166,6 +1179,7 @@ function startAuto() {
   const first = S.live.index.tokens.findIndex((t) => t.page >= S.page);
   S.live.follower.setPos(first - 1);
   S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
+  markIntervalActions();
   S.live.fired = new Set(S.live.anchors.filter((a) => a.idx <= S.live.follower.pos).map((a) => a.cue.id));
   S.live.lastAccept = 0; S.live.lastHeardChange = 0; S.live.lost = false;
   S.live.pred = null; S.live.vpos = -1; S.live.qlabWait = new Map(); S.live.everAccepted = false; S.live.rate = 3; S.live.speakTotal = 0; S.live.speakAtAccept = 0;
@@ -1486,7 +1500,16 @@ function refreshCueStates(fire, jump = 0) {
   $('#la-now-d').textContent = active ? (S.live.nowCue.desc || '') : '';
 }
 
+// una etiqueta «MITJA PART» fa que, en arribar-hi, el seguiment esperi (com en un entreacte del guió)
+function markIntervalActions() {
+  const toks = S.live.index && S.live.index.tokens;
+  if (!toks) return;
+  for (const a of S.live.anchors) if (isIntervalAction(a.cue) && toks[a.idx]) toks[a.idx].waitAfter = 'blank';
+}
+
 function goCue(c, predicted) {
+  // «MITJA PART»: el rellotge passa a l'entreacte
+  if (isIntervalAction(c) && showClock().ph === 'act') setClock('int');
   const visible = S.prefs.visible.includes(c.type);
   if (visible) {
     S.live.nowCue = c; S.live.nowAt = Date.now();
@@ -1844,7 +1867,7 @@ async function applyRemoteCues(msg) {
     S.work = w;
     if (S.view === 'edit') { if (!w.cues.find((c) => c.id === S.edit.selected)) closeCueEditor(); else decorateEdit(editSheet, S.page); }
     if (S.view === 'live') {
-      if (S.live.follower) S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
+      if (S.live.follower) { S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx); markIntervalActions(); }
       paintSheet(book.top, S.page, decorateLive); updateLiveFooter();
     }
   }
@@ -1895,7 +1918,7 @@ async function openSettings() {
   const grid = $('#ql-types');
   grid.replaceChildren();
   for (const k of TYPE_KEYS) {
-    const t = q.types[k];
+    const t = (q.types[k] ||= { on: false, tpl: "{n}" });
     const cb = el('input', { type: 'checkbox' }); cb.checked = t.on;
     cb.onchange = () => { t.on = cb.checked; saveQlab(); };
     grid.append(el('label', {}, el('span', { class: 'sw-type', style: `background:${CUE_TYPES[k].color}` }, k), el('span', { class: 'nm' }, CUE_TYPES[k].name), el('span', { class: 'sw' }, cb, el('i'))));
@@ -2184,6 +2207,8 @@ async function init() {
       window.RegidorNative.requestBatteryFree();
     }, 1500);
   }
+  // 1.20: etiquetes d'acció (teló, mitja part...): visibles i, per defecte, sense tocar QLab
+  if (!saved.m23) { if (!S.prefs.visible.includes('ACC')) S.prefs.visible.push('ACC'); S.prefs.qlab.types.ACC ||= { on: false, tpl: '{n}' }; S.prefs.m23 = true; savePrefs(); }
   // 1.17: el número del sticker és el número de cue de QLab (sense plantilles)
   if (!saved.m22) { for (const k of Object.keys(S.prefs.qlab.types)) S.prefs.qlab.types[k].tpl = '{n}'; S.prefs.m22 = true; savePrefs(); }
   // 1.14: QLab sense «armar»: GO/Panic i dispar automàtic són opcions de Configuració; comencem desactivats

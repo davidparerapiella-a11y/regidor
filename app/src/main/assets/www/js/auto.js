@@ -281,12 +281,17 @@ export class Follower {
     let r = this.align(h, lo, hi);
     const rLocal = r;
     let conf = r ? Math.min(1, r.raw / maxScore) : 0;
+    // perdut: la zona on segur que són (la pàgina on érem i les dues següents) té preferència
+    const lost = this.pos >= 0 && sinceAccept > 4000;
+    const zoneHi = this.endOfPage(curPage + 2);
+    const inZone = !!r && r.idx <= zoneHi;
     let global = false;
     // si fa estona que no el trobem (i no ens han posat la pàgina a mà), el busquem a tot el guió
     if (!noGlobal && (this.pos < 0 || sinceAccept > 4000) && !hinted && (!r || conf < this.tol.thr + 0.1)) {
       const g = this.align(h, 0, toks.length);
       const gc = g ? Math.min(1, g.raw / maxScore) : 0;
-      if (g && gc > conf + 0.05) { r = g; conf = gc; global = true; }
+      // (una coincidència a la zona propera només la substitueix una de tot el guió clarament millor)
+      if (g && gc > conf + (lost && inZone && conf >= this.tol.thr - 0.1 ? 0.15 : 0.05)) { r = g; conf = gc; global = true; }
     }
     if (!r) return null;
     const d = r.idx - this.pos;
@@ -309,6 +314,8 @@ export class Follower {
         : hinted ? r.hits >= 3
         : continuous ? (r.hits >= 3 && st >= 1)
         : d <= 20 ? st >= 2 && r.hits >= 3
+        // perdut i dins les dues pàgines següents: n'hi ha prou amb 4 paraules i 2 de «fortes»
+        : lost && !global && r.idx <= zoneHi ? st >= 2 && r.hits >= 4
         : st >= 3;
       if (!ok) accepted = false;
     }

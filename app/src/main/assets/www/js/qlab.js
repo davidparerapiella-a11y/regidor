@@ -56,6 +56,7 @@ export const QLAB_DEFAULTS = {
     VQ: { on: true, tpl: '{n}' },
     MQ: { on: false, tpl: '{n}' },
     FX: { on: false, tpl: '{n}' },
+    ACC: { on: false, tpl: '{n}' },   // accions d'escena: per defecte no toquen QLab
   },
 };
 

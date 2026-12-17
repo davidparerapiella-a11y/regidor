@@ -84,6 +84,7 @@ button{font:inherit;color:inherit}
 .palette button.armed{border:2px solid var(--acc);background:#2A2112}
 .palette .pv{display:flex;align-items:center;gap:4px;padding:4px 7px 4px 4px;border-radius:4px;color:#141414;font-weight:800;font-size:11px;transform:rotate(-3deg);box-shadow:0 2px 4px rgba(0,0,0,.35)}
 .palette .pv i{font-style:normal;background:#141414;color:#fff;border-radius:2px;padding:2px 3px}
+.palette .pv.act{box-shadow:inset 0 0 0 2px #2A2A2A,0 2px 4px rgba(0,0,0,.35)}
 .ghost-stk{position:fixed;z-index:50;pointer-events:none;font-size:15px}
 .cue-editor{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;background:var(--s1);border:1px solid #262A31;border-radius:12px;padding:12px}
 .cue-editor label{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:600;color:var(--mu)}
@@ -290,3 +291,10 @@ dialog.full .dlg{max-height:92vh}
 .ck-empty{padding:18px;border-radius:12px;border:1px dashed #3A3D44;color:#9AA0A8;text-align:center;line-height:1.5}
 .work .ck-btn .n{margin-left:6px;padding:1px 7px;border-radius:9px;background:#2A2D33;font-size:12px;font-variant-numeric:tabular-nums}
 .work .ck-btn.full .n{background:#34C759;color:#08280F}
+
+/* etiquetes d'acció (teló, mitja part...): blanques amb vora fosca, ben diferents de les cues */
+.stk.act{border:2px solid #2A2A2A;letter-spacing:.3px}
+.stk.act .go{background:#2A2A2A;color:#F2F2EE}
+.ce-acts{display:flex;gap:6px;flex-wrap:wrap;width:100%}
+.ce-acts button{padding:6px 10px;border-radius:8px;border:1px solid #3A3D44;background:#1E2024;color:#E6E7EA;font-weight:700;font-size:13px}
+.ce-acts button.on{background:#F2F2EE;color:#141414;border-color:#F2F2EE}

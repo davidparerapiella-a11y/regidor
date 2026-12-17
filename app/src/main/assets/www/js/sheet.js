@@ -5,10 +5,14 @@ export const CUE_TYPES = {
   VQ: { name: 'Vídeo', short: 'Vídeo', color: '#FFD23F' },
   MQ: { name: 'Maquinària', short: 'Maquin.', color: '#5AA9FF' },
   FX: { name: 'Efectes', short: 'Efectes', color: '#C58CFF' },
+  // accions d'escena (teló, mitja part, fosc...): el «número» és el text de l'acció
+  ACC: { name: 'Acció', short: 'Acció', color: '#F2F2EE', action: true },
 };
+export const ACTIONS = ['TELÓ OBRE', 'TELÓ TANCA', 'MITJA PART', 'FOSC', 'FI'];
+export const isIntervalAction = (c) => c && c.type === 'ACC' && /^\s*(MITJA\s*PART|ENTREACTE|DESCANS)\b/i.test(c.num || '');
 export const TYPE_KEYS = Object.keys(CUE_TYPES);
 
-export function cueLabel(c) { return `${c.type} ${c.num}`; }
+export function cueLabel(c) { return c.type === 'ACC' ? String(c.num || 'ACCIÓ') : `${c.type} ${c.num}`; }
 
 export class Sheet {
   constructor(extraClass = '') {
@@ -73,6 +77,7 @@ export class Sheet {
       if (c.id === standbyId) d.classList.add('qsb');
       const st = states && states.get(c.id);
       if (st) d.classList.add(st);
+      if (t.action) d.classList.add('act');
       d.dataset.id = c.id;
       d.style.setProperty('--c', t.color);
       d.style.left = (c.x * this.W) + 'px';
