@@ -38,7 +38,7 @@ android {
     }
 
     androidResources {
-        noCompress 'gz', 'bin', 'wasm', 'pdf', 'png'
+        noCompress 'gz', 'bin', 'wasm', 'pdf', 'png', 'onnx'
     }
 
     compileOptions {

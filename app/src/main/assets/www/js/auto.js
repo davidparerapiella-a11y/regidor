@@ -550,7 +550,7 @@ export class WhisperEngine {
     this.buf = new WordBuffer();
     this.timings = [];
   }
-  start(deviceId) {
+  start(deviceId, denoise) {
     const msgs = {
       perm: 'Cal donar permís de micròfon a Regidor (Ajustos d’Android › Aplicacions › Regidor › Permisos).',
       model: 'Falta descarregar el model de veu Whisper (Configuració › Model de veu).',
@@ -580,9 +580,13 @@ export class WhisperEngine {
       else if (type === 'vad') { this.speaking = text === '1'; this.vadAt = Date.now(); }
       else if (type === 'lag') { this.lastLag = +text || 0; this.lagAt = Date.now(); }
       else if (type === 'timing') { const [a, ms] = text.split(':').map(Number); this.timings.push([a, ms]); if (this.timings.length > 30) this.timings.shift(); }
-      else if (type === 'error') this.onStatus('error', msgs[text] || ('Whisper: ' + String(text).replace(/^whisper:/, '')));
+      else if (type === 'error') {
+        // si la neteja de veu no arrenca, el reconeixement continua sense: no és un error per avisar
+        if (/^denoise:/.test(text)) { console.warn('Neteja de veu desactivada:', text); return; }
+        this.onStatus('error', msgs[text] || ('Whisper: ' + String(text).replace(/^whisper:/, '')));
+      }
     };
-    window.RegidorNative.whisperStart(+deviceId || 0);
+    window.RegidorNative.whisperStart(+deviceId || 0, !!denoise);
   }
   // Whisper dona frases senceres de cop: les recorrem totes en finestres de 14 paraules (si no, només es miraria la cua)
   feed(k) {

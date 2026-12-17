@@ -111,10 +111,22 @@ async function loadWorks() {
   renderLib();
 }
 
+// canvia uns camps d'una obra sense trepitjar la resta (es rellegeix just abans de desar)
+async function patchWork(id, changes) {
+  const fresh = await db.get('works', id);
+  if (!fresh) return null;
+  Object.assign(fresh, changes);
+  // si l'obra té canvis pendents de desar (stickers, checklist...), també hi van
+  if (savePending && savePending.id === id) { Object.assign(savePending, changes); return fresh; }
+  await db.put('works', id, fresh);
+  return fresh;
+}
+
 async function setWorkField(w, changes) {
   Object.assign(w, changes);
-  const fresh = await db.get('works', w.id);
-  if (fresh) { Object.assign(fresh, changes); await db.put('works', w.id, fresh); }
+  // la mateixa obra oberta (S.work) també ho ha de saber, o un desat seu ho desfaria
+  if (S.work && S.work.id === w.id && S.work !== w) Object.assign(S.work, changes);
+  await patchWork(w.id, changes);
 }
 
 async function togglePinned(w) {
@@ -181,10 +193,136 @@ function workCard(w, idx, count) {
           el('button', { class: 'btn', disabled: idx === count - 1, 'aria-label': 'Baixa', onclick: () => moveWork(w, 1) }, svgUse('i-down'), 'Baixa'))
         : el('div', { class: 'acts' },
           el('button', { class: 'btn', onclick: () => openWork(w.id, 'edit') }, 'Edita'),
+          ckButton(w),
           el('button', { class: 'btn pri', onclick: () => openWork(w.id, 'live') }, 'Live'),
           el('button', { class: 'ib', 'aria-label': 'Més opcions', onclick: () => workMenu(w) }, svgUse('i-more')))));
   drawThumb(w, thumb);
   return card;
+}
+
+// ---------------- checklist de l'obra (abans de la funció / entreacte) ----------------
+const CK_TABS = { pre: 'Abans de la funció', int: 'Entreacte' };
+const CK_BASE = {
+  pre: ['#Abans d’obrir portes', 'Tauleta carregada (o endollada)', 'Mode no molestar activat', 'Micro / línia de taula connectada i amb senyal', 'Prova del reconeixement de veu', 'QLab connectat i prova de GO', 'Hora d’inici posada al rellotge', '#Escena', 'Guió a la pàgina 1', 'Intercom provat'],
+  int: ['Reset d’escena per a l’acte següent', 'Bateries dels micros revisades', 'Guió a la pàgina de represa', 'Hora de represa comunicada'],
+};
+const ckId = () => 'k' + uid();
+function ckData(w) {
+  w.checklist ||= { pre: [], int: [] };
+  w.checklist.pre ||= []; w.checklist.int ||= [];
+  w.checks ||= { pre: {}, int: {} };
+  w.checks.pre ||= {}; w.checks.int ||= {};
+  return w;
+}
+function ckCount(w, tab) {
+  const items = ((w.checklist && w.checklist[tab]) || []).filter((i) => !i.h);
+  const ch = (w.checks && w.checks[tab]) || {};
+  return { done: items.filter((i) => ch[i.id]).length, total: items.length };
+}
+function ckButton(w) {
+  const c = ckCount(w, 'pre');
+  const b = el('button', { class: 'btn ck-btn' + (c.total && c.done === c.total ? ' full' : ''), onclick: () => openChecklist(w.id, 'pre') }, 'Checklist');
+  if (c.total) b.append(el('span', { class: 'n' }, `${c.done}/${c.total}`));
+  return b;
+}
+const CK = { w: null, tab: 'pre', edit: false };
+async function openChecklist(id, tab) {
+  // si l'obra està oberta, treballem sobre la mateixa (perquè cap desat posterior la trepitgi)
+  const w = S.work && S.work.id === id ? S.work : await db.get('works', id);
+  if (!w) return;
+  CK.w = ckData(w); CK.tab = tab || 'pre'; CK.edit = false;
+  $('#ck-title').textContent = 'Checklist · ' + w.title;
+  renderChecklist();
+  $('#dlg-check').showModal();
+}
+function ckSave() {
+  const w = CK.w;
+  w.updatedAt = Date.now();
+  if (savePending && savePending !== w) flushSave();
+  savePending = w; clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 250);
+  const lw = S.works.find((x) => x.id === w.id);
+  if (lw && lw !== w) { lw.checklist = w.checklist; lw.checks = w.checks; }
+}
+function renderChecklist() {
+  const w = CK.w, tab = CK.tab, items = w.checklist[tab], ch = w.checks[tab];
+  document.querySelectorAll('#ck-tabs button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.t === tab);
+    const c = ckCount(w, b.dataset.t);
+    b.textContent = CK_TABS[b.dataset.t] + (c.total ? ` · ${c.done}/${c.total}` : '');
+  });
+  const c = ckCount(w, tab);
+  $('#ck-bar').style.width = c.total ? Math.round((100 * c.done) / c.total) + '%' : '0';
+  $('#ck-count').textContent = `${c.done} / ${c.total}`;
+  // marques d'un altre dia: avisem (no les esborrem sense preguntar)
+  const times = Object.values(ch);
+  const old = times.length && new Date(Math.max(...times)).toDateString() !== new Date().toDateString();
+  const ob = $('#ck-old'); ob.hidden = !old || CK.edit;
+  if (old) ob.replaceChildren(el('span', {}, `Marques del ${new Date(Math.max(...times)).toLocaleDateString('ca')}.`), el('button', { class: 'btn sm', onclick: () => ckReset(true) }, 'Comença de nou'));
+  const list = $('#ck-list'); list.classList.toggle('ck-edit', CK.edit);
+  const hhmm = (t) => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+  if (!items.length) {
+    list.replaceChildren(el('div', { class: 'ck-empty' }, 'Aquesta llista és buida. ',
+      el('br'), el('button', { class: 'btn', style: 'margin-top:10px', onclick: () => { w.checklist[tab] = CK_BASE[tab].map((t) => (t[0] === '#' ? { id: ckId(), t: t.slice(1), h: 1 } : { id: ckId(), t })); ckSave(); CK.edit = true; renderChecklist(); } }, 'Comença amb una llista bàsica'),
+      ' ', el('button', { class: 'btn', style: 'margin-top:10px', onclick: () => { CK.edit = true; renderChecklist(); $('#ck-new').focus(); } }, 'Escriu-la de zero')));
+  } else {
+    list.replaceChildren(...items.map((it, i) => {
+      if (CK.edit) {
+        const tx = el('span', { class: 'tx', contenteditable: 'true' }, it.t);
+        tx.addEventListener('blur', () => { const v = tx.textContent.trim(); if (v && v !== it.t) { it.t = v; ckSave(); } else tx.textContent = it.t; });
+        tx.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); tx.blur(); } });
+        const mv = (d) => { const j = i + d; if (j < 0 || j >= items.length) return; [items[i], items[j]] = [items[j], items[i]]; ckSave(); renderChecklist(); };
+        const ed = el('span', { class: 'ck-ed' },
+          el('button', { class: 'ib', 'aria-label': 'Puja', disabled: i === 0, onclick: () => mv(-1) }, svgUse('i-upw')),
+          el('button', { class: 'ib', 'aria-label': 'Baixa', disabled: i === items.length - 1, onclick: () => mv(1) }, svgUse('i-down')),
+          el('button', { class: 'ib', 'aria-label': 'Esborra', onclick: () => { items.splice(i, 1); delete ch[it.id]; ckSave(); renderChecklist(); } }, svgUse('i-trash')));
+        return it.h ? el('div', { class: 'ck-item', style: 'background:transparent;border-style:dashed' }, el('span', { class: 'ck-sec', style: 'margin:0' }, '§'), tx, ed)
+          : el('div', { class: 'ck-item' }, el('span', { class: 'box' }), tx, ed);
+      }
+      if (it.h) return el('div', { class: 'ck-sec' }, it.t);
+      const done = !!ch[it.id];
+      return el('div', { class: 'ck-item' + (done ? ' done' : ''), role: 'checkbox', 'aria-checked': done ? 'true' : 'false', tabindex: '0',
+        onclick: () => { if (ch[it.id]) delete ch[it.id]; else ch[it.id] = Date.now(); ckSave(); renderChecklist(); } },
+      el('span', { class: 'box' }, done ? '✓' : ''), el('span', { class: 'tx' }, it.t), el('span', { class: 'at' }, done ? hhmm(ch[it.id]) : ''));
+    }));
+  }
+  $('#ck-add').hidden = !CK.edit;
+  $('#ck-tools').hidden = CK.edit;
+  $('#ck-editbtn').classList.toggle('pri', CK.edit);
+  $('#ck-edittx').textContent = CK.edit ? 'Fet' : 'Edita';
+}
+function ckReset(sure) {
+  const w = CK.w;
+  if (!Object.keys(w.checks[CK.tab]).length) return;
+  if (!sure && !confirm(`Desmarcar totes les comprovacions de «${CK_TABS[CK.tab]}»?`)) return;
+  w.checks[CK.tab] = {}; ckSave(); renderChecklist();
+}
+function ckAdd(h) {
+  const inp = $('#ck-new'); const t = inp.value.trim();
+  if (!t) { inp.focus(); return; }
+  CK.w.checklist[CK.tab].push(h ? { id: ckId(), t, h: 1 } : { id: ckId(), t });
+  inp.value = ''; ckSave(); renderChecklist(); inp.focus();
+  const l = $('#ck-list'); l.lastElementChild && l.lastElementChild.scrollIntoView({ block: 'nearest' });
+}
+async function ckCopyFrom() {
+  const others = (await db.all('works')).filter((x) => x.id !== CK.w.id && x.checklist && ((x.checklist.pre || []).length || (x.checklist.int || []).length));
+  if (!others.length) { toast('Cap altra obra té checklist.', 2500, true); return; }
+  const list = others.map((x, i) => `${i + 1}. ${x.title} (${(x.checklist.pre || []).length} + ${(x.checklist.int || []).length})`).join('\n');
+  const n = parseInt(prompt(`Copia el checklist de quina obra?\n${list}`, '1'), 10);
+  const src = others[n - 1]; if (!src) return;
+  const cur = CK.w.checklist;
+  if ((cur.pre.length || cur.int.length) && !confirm('Afegeix les comprovacions de «' + src.title + '» al final de les que ja tens?')) return;
+  for (const t of ['pre', 'int']) cur[t].push(...(src.checklist[t] || []).map((i) => ({ ...i, id: ckId() })));
+  ckSave(); renderChecklist();
+}
+function bindChecklistUi() {
+  document.querySelectorAll('#ck-tabs button').forEach((b) => (b.onclick = () => { CK.tab = b.dataset.t; renderChecklist(); }));
+  $('#ck-editbtn').onclick = () => { CK.edit = !CK.edit; renderChecklist(); };
+  $('#ck-addbtn').onclick = () => ckAdd(false);
+  $('#ck-addsec').onclick = () => ckAdd(true);
+  $('#ck-new').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ckAdd(false); } });
+  $('#ck-reset').onclick = () => ckReset(false);
+  $('#ck-copy').onclick = () => ckCopyFrom();
+  $('#dlg-check').addEventListener('close', () => { flushSave(); if (S.view === 'lib') renderLib(); });
 }
 
 function svgUse(id) {
@@ -357,8 +495,7 @@ async function runOcr() {
       for (let n = 1; n <= w.pages; n++) {
         if (done[`${w.id}:${n}`]) continue;
         while (S.view === 'live') await sleep(1500); // no molestem durant la funció
-        const fresh = await db.get('works', w.id);
-        if (!fresh) break;
+        if (!(await db.get('works', w.id))) break;   // l'han esborrada
         // primer el text del PDF; només si no n'hi ha, OCR. Una pàgina que falli no atura les altres.
         let lines = [];
         try {
@@ -370,15 +507,15 @@ async function runOcr() {
           }
         } catch (e) { console.warn('OCR pàg.', n, e); lines = []; }
         await db.put('texts', `${w.id}:${n}`, lines);
-        fresh.textPages = Object.keys(await db.getPrefix('texts', w.id + ':')).length;
-        await db.put('works', w.id, fresh);
+        const textPages = Object.keys(await db.getPrefix('texts', w.id + ':')).length;
+        const fresh = await patchWork(w.id, { textPages });
+        if (!fresh) break;
         const inList = S.works.find((x) => x.id === w.id);
         if (inList) inList.textPages = fresh.textPages;
         if (S.work && S.work.id === w.id) { S.work.textPages = fresh.textPages; S.texts[n] = lines; }
         if (S.view === 'lib') updateLibProgress(w.id, fresh);
       }
-      const fin = await db.get('works', w.id);
-      if (fin) { fin.ocrDone = true; await db.put('works', w.id, fin); }
+      await patchWork(w.id, { ocrDone: true });
       if (S.view === 'lib') loadWorks();
     }
   } catch (e) {
@@ -1065,7 +1202,7 @@ function startEngine() {
       return;
     }
     engine = new WhisperEngine(onWords, onStatus, levelDot);
-    engine.start(S.prefs.nativeMic);
+    engine.start(S.prefs.nativeMic, !!S.prefs.denoise);
   } else if (S.prefs.engine === 'vosk') {
     hasModel().then((ok) => {
       if (!ok) { toast('Falta el model de català de Vosk. Carrega’l a Configuració.', 4500); setListen('lost', 'Falta el model'); return; }
@@ -1469,6 +1606,7 @@ function bindLiveUi() {
   $('#lc-reset').onclick = () => { setClock('pre', 1); $('#dlg-clock').close(); };
   $('#lc-listen').onclick = () => { setListenPaused(!S.live.paused); $('#dlg-clock').close(); };
   $('#lc-exit2').onclick = () => { $('#dlg-clock').close(); exitLive(); };
+  $('#lc-check').onclick = () => { $('#dlg-clock').close(); openChecklist(S.work.id, showClock().ph === 'int' ? 'int' : 'pre'); };
   $('#lv-sync').onclick = () => {
     if (hub.role === 'follower' && !S.live.following) { S.live.following = true; updateBanner(); if (S.remote && S.remote.hash === S.work.hash) liveGo(S.remote.page, 'sync'); updateLiveHeader(); }
     else openSync();
@@ -1660,7 +1798,7 @@ hub.addEventListener('message', async (e) => {
     for (const [n, lines] of Object.entries(msg.texts)) await db.put('texts', `${w.id}:${n}`, lines);
     w.textPages = Object.keys(await db.getPrefix('texts', w.id + ':')).length;
     w.textsFromPeer = true;
-    await db.put('works', w.id, w);
+    await patchWork(w.id, { textPages: w.textPages, textsFromPeer: true });
     if (S.work && S.work.id === w.id) { Object.assign(S.texts, msg.texts); S.work.textPages = w.textPages; }
     if (S.view === 'lib') loadWorks();
   }
@@ -1743,6 +1881,8 @@ async function openSettings() {
   $('#st-volkeys').checked = !!p.volumeKeys;
   $('#st-vocab').checked = p.vocabLimit !== false;
   $('#st-noise').checked = p.noiseFilter !== false;
+  $('#st-denoise').checked = !!p.denoise;
+  engineRows();
   $('#st-offline').checked = !!p.preferOffline;
   $('#st-engine').options[0].textContent = nat ? 'Android / Google (millor amb internet)' : 'Google (cal internet)';
   $('#ql-pass').value = q.passcode; $('#ql-auto').checked = q.fireOnAuto; $('#ql-go-on').checked = !!q.goEnabled; qlOptHints();
@@ -1835,7 +1975,7 @@ async function speechTest() {
     const st = whisperStatus();
     if (!st || !st.ready) { out.textContent = '⚠ Falta descarregar el model de veu Whisper (aquí sota).'; btn.textContent = 'Prova el reconeixement'; return; }
     testEngine = new WhisperEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
-    testEngine.start(S.prefs.nativeMic);
+    testEngine.start(S.prefs.nativeMic, !!S.prefs.denoise);
   } else if (S.prefs.engine === 'vosk') {
     if (!(await hasModel())) { out.textContent = '⚠ Falta el model de català de Vosk.'; btn.textContent = 'Prova el reconeixement'; return; }
     testEngine = new VoskEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
@@ -1858,6 +1998,14 @@ function batteryUi() {
   $('#st-bat').textContent = st.free ? '✓ Sense restriccions d’Android' : '⚠ Android pot aturar l’app per estalviar bateria';
   $('#st-bat-req').hidden = !!st.free;
   $('#st-bat-oem-row').hidden = !isXiaomi(st.brand);
+}
+
+// només les opcions que valen per al motor triat
+function engineRows() {
+  const wh = useWhisper();
+  $('#st-denoise-row').hidden = !wh;
+  $('#st-vocab-row').hidden = S.prefs.engine !== 'vosk';
+  $('#st-noise-row').hidden = wh || S.prefs.engine === 'google';
 }
 
 function whisperUi() {
@@ -1903,7 +2051,7 @@ function bindSettingsUi() {
   $('#btn-settings').onclick = () => openSettings();
   const P = S.prefs;
   $('#st-name').oninput = (e) => { S.prefs.deviceName = e.target.value.trim(); hub.name = S.prefs.deviceName || hub.name; savePrefs(); };
-  $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); refreshMics(); whisperUi(); };
+  $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); refreshMics(); whisperUi(); engineRows(); };
   $('#st-sync-open').onclick = () => { $('#dlg-settings').close(); openSync(); };
   $('#st-bat-req').onclick = () => { window.RegidorNative.requestBatteryFree(); setTimeout(batteryUi, 1500); };
   $('#st-bat-oem').onclick = () => window.RegidorNative.openOemBattery();
@@ -1941,6 +2089,8 @@ function bindSettingsUi() {
   $('#ql-port').onchange = (e) => { if (isNative()) S.prefs.qlab.udpPort = +e.target.value || 53000; else S.prefs.qlab.port = +e.target.value || 53535; saveQlab(); };
   $('#st-offline').onchange = (e) => { S.prefs.preferOffline = e.target.checked; savePrefs(); };
   $('#st-noise').onchange = (e) => { S.prefs.noiseFilter = e.target.checked; savePrefs(); };
+  // el canvi s'aplica en reiniciar l'escolta (al live, es reinicia sola)
+  $('#st-denoise').onchange = (e) => { S.prefs.denoise = e.target.checked; savePrefs(); if (S.view === 'live' && engine instanceof WhisperEngine) { engine.stop(); engine = null; startEngine(); } };
   $('#st-vocab').onchange = (e) => { S.prefs.vocabLimit = e.target.checked; savePrefs(); };
   $('#st-volkeys').onchange = (e) => { S.prefs.volumeKeys = e.target.checked; savePrefs(); };
   $('#ql-secure').onchange = (e) => { S.prefs.qlab.secure = e.target.checked; saveQlab(); };
@@ -2046,7 +2196,7 @@ async function init() {
     if (w) toast(w.kind === 'scan' ? 'Guió escanejat: llegint el text en segon pla (OCR).' : 'Guió importat.');
   };
   $('#lib-sort').onclick = () => { S.reorder = !S.reorder; renderLib(); };
-  bindEditUi(); bindLiveUi(); bindSyncUi(); bindSettingsUi();
+  bindEditUi(); bindLiveUi(); bindSyncUi(); bindSettingsUi(); bindChecklistUi();
   await loadWorks();
   runOcr();
   requestWake();

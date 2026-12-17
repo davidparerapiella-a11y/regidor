@@ -15,6 +15,10 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserGtcrnModelConfig
+import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserModelConfig
+import com.k2fsa.sherpa.onnx.OnlineSpeechDenoiser
+import com.k2fsa.sherpa.onnx.OnlineSpeechDenoiserConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
@@ -55,6 +59,7 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
     }
 
     @Volatile private var running = false
+    @Volatile private var denoise = false
     private var thread: Thread? = null
     private val decoder = Executors.newSingleThreadExecutor()
     private val pending = AtomicInteger(0)
@@ -68,8 +73,10 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
         Thread({ try { loadRecognizer(); emit("preloaded", "") } catch (t: Throwable) { emit("error", "whisper:" + (t.message ?: t.javaClass.simpleName)) } }, "regidor-whisper-load").start()
     }
 
-    fun start(deviceId: Int) {
+    /** denoise: neteja la veu amb GTCRN abans de detectar-la i transcriure-la (per a micros d'ambient) */
+    fun start(deviceId: Int, denoise: Boolean = false) {
         stop()
+        this.denoise = denoise
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { emit("error", "perm"); return }
         if (!ready(ctx)) { emit("error", "model"); return }
         running = true
@@ -119,6 +126,7 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
     private fun loop(deviceId: Int, my: Int) {
         var rec: AudioRecord? = null
         var vad: Vad? = null
+        var den: OnlineSpeechDenoiser? = null
         try {
             if (recognizer == null) emit("loading", "")
             val t0 = System.currentTimeMillis()
@@ -136,6 +144,12 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 ),
                 sampleRate = SR, numThreads = 1,
             ))
+            if (denoise) {
+                try {
+                    den = OnlineSpeechDenoiser(ctx.assets, OnlineSpeechDenoiserConfig(model = OfflineSpeechDenoiserModelConfig(
+                        gtcrn = OfflineSpeechDenoiserGtcrnModelConfig(model = "gtcrn_simple.onnx"), numThreads = 1)))
+                } catch (t: Throwable) { den = null; emit("error", "denoise:" + (t.message ?: t.javaClass.simpleName)) }
+            }
             val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, SR * 2))
             if (rec.state != AudioRecord.STATE_INITIALIZED) { emit("error", "mic"); return }
@@ -165,7 +179,12 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                     lastLevel = now
                     emit("level", String.format(java.util.Locale.US, "%.2f", minOf(1.0, Math.sqrt(e / got) * 6)))
                 }
-                vad.acceptWaveform(f)
+                // micro d'ambient: es neteja la veu (el netejador retorna l'àudio en blocs del seu propi tamany)
+                val clean: FloatArray = if (den != null) {
+                    try { den.run(f, SR).samples } catch (t: Throwable) { f }
+                } else f
+                if (clean.isEmpty()) continue
+                vad.acceptWaveform(clean)
                 while (!vad.empty()) vad.pop()      // la segmentació la fem nosaltres
                 val speaking = vad.isSpeechDetected()
                 if (speaking != wasSpeaking) {
@@ -179,7 +198,7 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 }
                 if (speaking) {
                     if (cur.isEmpty()) { cur.addAll(pre); curLen = pre.sumOf { it.size } }
-                    cur.add(f); curLen += got
+                    cur.add(clean); curLen += clean.size
                     val fast = rtf < 0.4
                     // Whisper necessita context: trossos de fins a 6 s (més curts entén molt pitjor)
                     if (curLen >= SR * 6) {
@@ -196,7 +215,7 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                         submit(asr, join(cur), false, my, now)
                     }
                 } else {
-                    pre.addLast(f); while (pre.size > 10) pre.removeFirst()
+                    pre.addLast(clean); while (pre.size > 10) pre.removeFirst()
                 }
             }
         } catch (t: Throwable) {
@@ -205,6 +224,7 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
             try { rec?.stop() } catch (t: Throwable) {}
             try { rec?.release() } catch (t: Throwable) {}
             try { vad?.release() } catch (t: Throwable) {}
+            try { den?.release() } catch (t: Throwable) {}
             if (session.get() == my) emit("stopped", "")
         }
     }

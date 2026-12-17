@@ -31,6 +31,7 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></symbol>
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></symbol>
   <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 4H6l4-4z"/><path d="M12 14v7"/></symbol>
   <symbol id="i-upw" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
@@ -164,8 +165,9 @@
         <select class="inp" id="st-engine"><option value="whisper" id="st-eng-whisper">Whisper (sense connexió, recomanat)</option><option value="google">Google (cal internet)</option><option value="vosk">Vosk (antic, poc precís)</option></select></label>
       <div class="row"><span>Comprova què sent el dispositiu</span><button class="btn sm" id="st-sr-test">Prova el reconeixement</button></div>
       <div class="code" id="st-sr-out" hidden style="font-size:14px;user-select:text;white-space:pre-wrap"></div>
-      <label class="row">Vosk: reconeix només les paraules del guió (recomanat)<input type="checkbox" id="st-vocab"></label>
-      <label class="row">Filtre de soroll al micròfon del dispositiu<input type="checkbox" id="st-noise"></label>
+      <label class="row ql-opt" id="st-denoise-row" hidden><span><b>Neteja la veu (micro d’ambient)</b><small class="hint" style="display:block">Treu el soroll de fons (públic, ventilació, música) abans de reconèixer. Amb la línia de la taula no cal. Si veus que segueix pitjor, desactiva-ho.</small></span><span class="sw"><input type="checkbox" id="st-denoise"><i></i></span></label>
+      <label class="row" id="st-vocab-row">Vosk: reconeix només les paraules del guió (recomanat)<input type="checkbox" id="st-vocab"></label>
+      <label class="row" id="st-noise-row">Filtre de soroll al micròfon del dispositiu<input type="checkbox" id="st-noise"></label>
       <label class="row">Tolerància
         <select class="inp" id="st-tol"><option value="baixa">Baixa (text exacte)</option><option value="mitjana">Mitjana</option><option value="alta">Alta (improvisen molt)</option></select></label>
       <label class="row" id="st-offline-row" hidden>Prova primer sense connexió (paquet de català d’Android)<input type="checkbox" id="st-offline"></label>
@@ -285,6 +287,24 @@
   <div class="dlg-b"><div class="filters" id="cl-types"></div><div id="cl-list"></div></div>
 </div></dialog>
 
+<dialog id="dlg-check" class="full"><div class="dlg">
+  <div class="dlg-h"><h2 id="ck-title">Checklist</h2><button class="btn sm" id="ck-editbtn"><svg width="16" height="16" style="stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round"><use href="#i-edit"/></svg><span id="ck-edittx">Edita</span></button><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
+  <div class="dlg-b">
+    <div class="seg ck-tabs" id="ck-tabs"><button data-t="pre" class="on">Abans de la funció</button><button data-t="int">Entreacte</button></div>
+    <div class="ck-prog"><div class="ck-bar"><div id="ck-bar"></div></div><span id="ck-count">0 / 0</span></div>
+    <div class="ck-old" id="ck-old" hidden></div>
+    <div class="ck-list" id="ck-list"></div>
+    <div class="ck-add" id="ck-add" hidden>
+      <input class="inp" id="ck-new" placeholder="Nova comprovació…" enterkeyhint="done">
+      <button class="btn pri" id="ck-addbtn">Afegeix</button>
+      <button class="btn" id="ck-addsec">+ Secció</button>
+    </div>
+    <div class="ck-tools" id="ck-tools">
+      <button class="btn" id="ck-reset">Desmarca-ho tot</button>
+      <button class="btn" id="ck-copy">Copia d’una altra obra</button>
+    </div>
+  </div>
+</div></dialog>
 <dialog id="dlg-clock"><div class="dlg">
   <div class="dlg-h"><h2>Funció</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
   <div class="dlg-b">
@@ -296,6 +316,7 @@
       <button class="btn" id="lc-intv">Comença l’entreacte ara</button>
       <button class="btn" id="lc-reset">Torna al compte d’inici</button>
       <button class="btn" id="lc-listen">Pausa l’escolta</button>
+      <button class="btn" id="lc-check">Checklist</button>
       <button class="btn danger" id="lc-exit2">Surt del live</button>
     </div>
   </div>

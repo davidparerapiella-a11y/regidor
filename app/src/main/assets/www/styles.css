@@ -258,3 +258,35 @@ video.scan{width:100%;max-height:50vh;border-radius:12px;background:#000;object-
 .cb-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
 @media (max-width:560px){.cb-now{font-size:26px}.cb-count{min-width:104px}.cb-count .v{font-size:18px}.cb-page{min-width:56px;font-size:13px}}
 .ql-conn{display:none !important}
+
+/* ---------- checklist ---------- */
+dialog.full{width:min(720px,96vw)}
+dialog.full .dlg{max-height:92vh}
+.ck-list,.ck-prog,.ck-tabs,.ck-tools,.ck-add,.ck-old{flex:none}
+.ck-tabs{margin-bottom:12px;width:100%}
+.ck-tabs button{flex:1}
+.ck-prog{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.ck-bar{flex:1;height:10px;border-radius:5px;background:#24272D;overflow:hidden}
+.ck-bar div{height:100%;width:0;background:#34C759;transition:width .25s}
+#ck-count{font-weight:700;font-variant-numeric:tabular-nums;min-width:56px;text-align:right}
+.ck-old{padding:10px 12px;border-radius:10px;background:#2B2214;border:1px solid #6B4A18;color:#FFCF8A;font-size:14px;margin-bottom:10px;display:flex;gap:10px;align-items:center}
+.ck-old button{margin-left:auto}
+.ck-list{display:flex;flex-direction:column;gap:6px}
+.ck-item{display:flex;align-items:center;gap:12px;min-height:52px;padding:8px 12px;border-radius:12px;background:#1C1E22;border:1px solid #2A2D33;cursor:pointer;user-select:none}
+.ck-item .box{flex:none;width:28px;height:28px;border-radius:8px;border:2px solid #5A5F68;display:grid;place-items:center;color:#08280F;font-weight:900;font-size:18px}
+.ck-item .tx{flex:1;min-width:0;font-size:17px;color:#E8E9EC}
+.ck-item .at{flex:none;color:#8C929B;font-size:13px;font-variant-numeric:tabular-nums}
+.ck-item.done{background:#17251B;border-color:#24502F}
+.ck-item.done .box{background:#34C759;border-color:#34C759}
+.ck-item.done .tx{color:#9FB8A6;text-decoration:line-through;text-decoration-color:rgba(159,184,166,.5)}
+.ck-sec{margin:10px 2px 2px;font:700 12px/1.2 -apple-system,"Helvetica Neue",Roboto,Arial,sans-serif;letter-spacing:.8px;text-transform:uppercase;color:#8C929B;display:flex;align-items:center;gap:8px}
+.ck-edit .ck-item{cursor:default}
+.ck-edit .ck-item .tx{outline:none;border-bottom:1px dashed #3A3D44}
+.ck-ed{display:flex;gap:4px;flex:none}
+.ck-ed .ib{width:36px;height:36px}
+.ck-add{display:flex;gap:8px;margin-top:12px}
+.ck-add .inp{flex:1}
+.ck-tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.ck-empty{padding:18px;border-radius:12px;border:1px dashed #3A3D44;color:#9AA0A8;text-align:center;line-height:1.5}
+.work .ck-btn .n{margin-left:6px;padding:1px 7px;border-radius:9px;background:#2A2D33;font-size:12px;font-variant-numeric:tabular-nums}
+.work .ck-btn.full .n{background:#34C759;color:#08280F}
