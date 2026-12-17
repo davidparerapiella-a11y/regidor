@@ -35,7 +35,60 @@ const isSpeakerWord = (w) => /^[A-ZÀ-ÖØ-ÞÇ'’·\-]{2,}[.:,—–\-]*$/.tes
 // acotacions que indiquen música: «(Cançó…)», «(Música)», «(Canten…)», «(Sona…)», «♪»
 const MUSIC_RE = /\b(can[çc][oó]n?s?|m[uú]sica|musical|canten|canta|cantant|sona|sonen|instrumental|ball(?:en|a)?|n[uú]mero musical|song|music)\b|♪|♫/i;
 
-export function buildIndex(texts, pageCount) {
+/**
+ * Ordre de lectura amb salts («a mitja pàg. 3 ves a la 5 i després torna a la 3»).
+ * jumps: [{from:{page,y}, to:{page,y}}] — es llegeix fins a la línia de «from» (inclosa) i es continua a la línia de «to».
+ * Cada línia es llegeix un sol cop: quan l'ordre normal arriba a un tros ja llegit, el salta.
+ * Retorna les «fulls» en ordre: [{page, lines, y0, y1, jump}] (una pàgina pot sortir més d'un cop), o null si no hi ha salts.
+ */
+export function readingOrder(texts, pageCount, jumps) {
+  if (!jumps || !jumps.length) return null;
+  const G = [];   // totes les línies en ordre del PDF (una buida per a les pàgines sense text)
+  const firstOf = [];
+  for (let n = 1; n <= pageCount; n++) {
+    const ls = (texts[n] || []).slice().sort((a, b) => a.y0 - b.y0);
+    firstOf[n] = G.length;
+    if (!ls.length) G.push({ page: n, L: null });
+    for (const L of ls) G.push({ page: n, L });
+  }
+  const nearest = (pt) => {
+    if (!pt || !(pt.page >= 1 && pt.page <= pageCount)) return -1;
+    let best = firstOf[pt.page], bd = Infinity;
+    for (let i = firstOf[pt.page]; i < G.length && G[i].page === pt.page; i++) {
+      const L = G[i].L; if (!L) break;
+      const d = Math.abs((L.y0 + L.y1) / 2 - pt.y);
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  };
+  const jmp = new Map();
+  for (const j of jumps) { const a = nearest(j.from), b = nearest(j.to); if (a >= 0 && b >= 0 && a !== b && !jmp.has(a)) jmp.set(a, b); }
+  if (!jmp.size) return null;
+  const seen = new Uint8Array(G.length), order = [];
+  const nextFree = (i) => { for (let k = 0; k < G.length; k++) { const j = (i + k) % G.length; if (!seen[j]) return j; } return -1; };
+  let cur = 0;
+  while (order.length < G.length) {
+    if (cur >= G.length || seen[cur]) cur = nextFree(Math.min(cur, G.length - 1));
+    if (cur < 0) break;
+    seen[cur] = 1; order.push(cur);
+    if (jmp.has(cur)) { const t = jmp.get(cur); jmp.delete(cur); cur = t; } else cur++;
+  }
+  const sheets = [];
+  let prev = -2;
+  for (const gi of order) {
+    const g = G[gi], last = sheets[sheets.length - 1];
+    if (last && last.page === g.page) { if (gi !== prev + 1) last.brk.add(g.L); if (g.L) last.lines.push(g.L); }
+    else sheets.push({ page: g.page, lines: g.L ? [g.L] : [], jump: sheets.length > 0 && gi !== prev + 1, brk: new Set() });
+    prev = gi;
+  }
+  for (const sh of sheets) {
+    sh.y0 = sh.lines.length ? Math.min(...sh.lines.map((L) => L.y0)) : 0;
+    sh.y1 = sh.lines.length ? Math.max(...sh.lines.map((L) => L.y1)) : 1;
+  }
+  return sheets;
+}
+
+export function buildIndex(texts, pageCount, sheets = null) {
   const tokens = []; // {w, page, line, x, turn, waitAfter}
   const lines = [];  // {page, y0, y1, first, last}  (first/last = índexs de token, -1 si cap)
   let depth = 0, depthLines = 0;
@@ -43,22 +96,27 @@ export function buildIndex(texts, pageCount) {
   // pàgines «en blanc»: sense text o amb només 1-3 paraules (portades de «SEGONA PART», brutícia d'OCR...)
   const realWords = (n) => (texts[n] || []).reduce((a, L) => a + normWords(L.t).filter((w) => w.length > 1).length, 0);
   let prevPageHadText = false;
-  for (let n = 1; n <= pageCount; n++) {
-    const ls = (texts[n] || []).slice().sort((a, b) => a.y0 - b.y0);
-    const blank = realWords(n) < 4;
+  // sense salts, cada «full» és una pàgina del PDF; amb salts, n és el número de full i pdf la pàgina real
+  const seq = sheets || Array.from({ length: pageCount }, (_, i) => ({ page: i + 1, lines: null }));
+  for (let si = 0; si < seq.length; si++) {
+    const n = si + 1, pdf = seq[si].page;
+    const ls = seq[si].lines || (texts[pdf] || []).slice().sort((a, b) => a.y0 - b.y0);
+    if (seq[si].jump) newTurn = true;   // després d'un salt, la predicció no hi passa sense confirmar
+    const blank = realWords(pdf) < 4;
     if (blank) {
-      for (const L of ls) lines.push({ page: n, y0: L.y0, y1: L.y1, x0: L.x0, x1: L.x1, first: -1, last: -1, words: [] });
+      for (const L of ls) lines.push({ page: n, pdf, y0: L.y0, y1: L.y1, x0: L.x0, x1: L.x1, first: -1, last: -1, words: [] });
       if (prevPageHadText) { wait = wait || 'blank'; newTurn = true; }
       continue;
     }
     prevPageHadText = true;
     for (const L of ls) {
       // una acotació no dura més de 4 línies, i una rèplica nova (NOM.—) sempre la tanca
+      if (seq[si].brk && seq[si].brk.has(L)) newTurn = true;
       const firstRaw = (L.words && L.words[0] ? L.words[0].t : L.t.split(/\s+/)[0]) || '';
       if (depth > 0 && (depthLines >= 4 || isSpeakerWord(firstRaw))) depth = 0;
       depthLines = depth > 0 ? depthLines + 1 : 0;
       const li = lines.length;
-      const entry = { page: n, y0: L.y0, y1: L.y1, x0: L.x0, x1: L.x1, first: -1, last: -1, words: [] };
+      const entry = { page: n, pdf, y0: L.y0, y1: L.y1, x0: L.x0, x1: L.x1, first: -1, last: -1, words: [] };
       lines.push(entry);
       const words = L.words && L.words.length ? L.words : L.t.split(/\s+/).map((t) => ({ t, x0: L.x0, x1: L.x1 }));
       // noms de personatge a l'inici de la línia (com a màxim 3 paraules en majúscules, i només si hi ha text després)
@@ -96,7 +154,7 @@ export function buildIndex(texts, pageCount) {
           if (newTurn && ti > 0) { turn++; newTurn = false; }
           if (wait && ti > 0) tokens[ti - 1].waitAfter = wait;
           wait = '';
-          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, line: li, x, x1: w.x1, turn, b: w.b ? 1 : 0 });
+          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, pdf, line: li, x, x1: w.x1, turn, b: w.b ? 1 : 0 });
           if (entry.first < 0) entry.first = ti;
           entry.last = ti;
           entry.words.push(ti);
@@ -115,18 +173,18 @@ export function buildIndex(texts, pageCount) {
 }
 
 // Índex de paraula a partir del qual "entra" un cue
-export function cueAnchor(index, cue) {
+export function cueAnchor(index, cue, sheet = 0) {
   const { tokens, lines } = index;
   let best = -1, bd = Infinity;
   for (let i = 0; i < lines.length; i++) {
     const L = lines[i];
-    if (L.page !== cue.page) continue;
+    if ((L.pdf ?? L.page) !== cue.page) continue;
     const d = Math.abs((L.y0 + L.y1) / 2 - cue.y);
     if (d < bd) { bd = d; best = i; }
   }
   if (best < 0) {
     // pàgina sense text: primera paraula de la pàgina
-    const k = tokens.findIndex((t) => t.page >= cue.page);
+    const k = sheet ? tokens.findIndex((t) => t.page >= sheet) : tokens.findIndex((t) => (t.pdf ?? t.page) >= cue.page);
     return { idx: k < 0 ? tokens.length - 1 : Math.max(0, k - 1), line: -1 };
   }
   const L = lines[best];

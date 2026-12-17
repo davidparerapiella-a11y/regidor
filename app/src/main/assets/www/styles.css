@@ -298,3 +298,10 @@ dialog.full .dlg{max-height:92vh}
 .ce-acts{display:flex;gap:6px;flex-wrap:wrap;width:100%}
 .ce-acts button{padding:6px 10px;border-radius:8px;border:1px solid #3A3D44;background:#1E2024;color:#E6E7EA;font-weight:700;font-size:13px}
 .ce-acts button.on{background:#F2F2EE;color:#141414;border-color:#F2F2EE}
+/* salts de text */
+.stk.jmp{border:2px dashed #7A3E00}
+.jt{position:absolute;left:4px;transform:translateY(-50%);background:#FF9F43;color:#141414;font-weight:800;border-radius:.3em;padding:.25em .5em;font-family:Inter,Helvetica,Arial,sans-serif;box-shadow:0 2px 4px rgba(0,0,0,.3);pointer-events:none;white-space:nowrap}
+.jt.sel{outline:2.5px dashed var(--acc);outline-offset:2px}
+.ce-jump{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.ce-jump b{font-weight:700}
+#v-edit.picking #ed-stage{outline:3px solid #FF9F43;outline-offset:-3px}

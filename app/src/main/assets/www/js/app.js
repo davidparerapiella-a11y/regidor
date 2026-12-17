@@ -2,9 +2,9 @@
 import * as db from './db.js';
 import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, pageSize, textLooksValid, TEXT_VERSION } from './pdfdoc.js';
 import { ocrCanvas } from './ocr.js';
-import { Sheet, CUE_TYPES, TYPE_KEYS, ACTIONS, isIntervalAction, cueLabel } from './sheet.js';
+import { Sheet, CUE_TYPES, TYPE_KEYS, ACTIONS, isIntervalAction, isJump, cueLabel } from './sheet.js';
 import { Book } from './book.js';
-import { buildIndex, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, WhisperEngine, hasWhisper, whisperStatus, WHISPER_MODEL_URL, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
+import { buildIndex, readingOrder, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, WhisperEngine, hasWhisper, whisperStatus, WHISPER_MODEL_URL, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
 import { SyncHub, qrSvg, QrScanner } from './sync.js';
 import { QLab, QLAB_DEFAULTS, isNative } from './qlab.js';
 import { appInfo, checkUpdate, startDownload } from './update.js';
@@ -537,9 +537,10 @@ function updateLibProgress(id, w) {
 
 // ---------------- obrir una obra ----------------
 async function openWork(id, mode, page) {
+  // primer desem el que hi hagi pendent: si no, llegiríem una versió vella (p. ex. cues de fa 200 ms)
+  await flushSave();
   const w = await db.get('works', id);
   if (!w) return;
-  flushSave();
   // canvi d'obra: alliberem el PDF i les pàgines de l'anterior
   if (S.work && S.work.id !== id) {
     const prev = S.work.id;
@@ -599,10 +600,34 @@ async function fillMissingTexts(w) {
 
 function setPage(n) {
   S.page = n;
-  if (S.work) { S.work.lastPage = n; clearTimeout(S._lp); S._lp = setTimeout(() => db.put('works', S.work.id, S.work), 600); }
+  if (S.work) { S.work.lastPage = S.view === 'live' ? pdfOf(n) : n; clearTimeout(S._lp); S._lp = setTimeout(() => db.put('works', S.work.id, S.work), 600); }
 }
 
 function cuesOn(n) { return S.work.cues.filter((c) => c.page === n).sort((a, b) => a.y - b.y); }
+
+// ---- salts de text: en directe, la «full» n (ordre de lectura) → pàgina del PDF ----
+const pdfOf = (n) => (S.live.sheets && S.live.sheets[n - 1] ? S.live.sheets[n - 1].page : n);
+const liveCount = () => (S.live.sheets ? S.live.sheets.length : S.work.pages);
+// la full on surt una posició (pàgina del PDF + altura); sense altura, la primera vegada que surt la pàgina
+function sheetOf(page, y) {
+  const sh = S.live.sheets;
+  if (!sh) return page;
+  let best = 0, bd = Infinity;
+  for (let i = 0; i < sh.length; i++) {
+    if (sh[i].page !== page) continue;
+    const d = y == null ? i : y < sh[i].y0 ? sh[i].y0 - y : y > sh[i].y1 ? y - sh[i].y1 : 0;
+    if (d < bd) { bd = d; best = i + 1; }
+  }
+  return best || Math.min(page, sh.length);
+}
+const cueSheet = (c) => sheetOf(c.page, c.y);
+const jumpsOf = (w) => w.cues.filter((c) => isJump(c) && c.to).map((c) => ({ from: { page: c.page, y: c.y }, to: c.to }));
+const jumpsKey = (w) => JSON.stringify(jumpsOf(w));
+function buildSheets() {
+  S.live.sheets = readingOrder(S.texts, S.work.pages, jumpsOf(S.work));
+  S.live.jumpsKey = jumpsKey(S.work);
+}
+function livePaint() { if (book && book.top && S.work) paintSheet(book.top, pdfOf(S.page), (sh) => decorateLive(sh, S.page)); }
 
 // Mida de la pàgina dins un contenidor
 function fit(stage, n) {
@@ -635,9 +660,9 @@ function paintSheet(sheet, n, decorate) {
   sheet.blank(n); decorate && decorate(sheet, n);
   return renderPage(S.doc, w.id, n, px).then((src) => { remember(key, src); finish(src); }).catch(() => {});
 }
-function preload(n, W) {
+function preload(n, W, list) {
   const px = pxFor(W);
-  for (const k of [n + 1, n - 1, n + 2]) {
+  for (const k of list || [n + 1, n - 1, n + 2]) {
     if (k < 1 || k > S.work.pages) continue;
     const key = `${S.work.id}:${k}:${px}`;
     if (!ready.has(key)) renderPage(S.doc, S.work.id, k, px).then((src) => remember(key, src)).catch(() => {});
@@ -674,13 +699,16 @@ function drawEdit() {
   paintSheet(editSheet, S.page, decorateEdit);
   preload(S.page, editSheet.W);
 }
+function jumpTargets(n, filter) {
+  return S.work.cues.filter((c) => isJump(c) && c.to && c.to.page === n && (!filter || filter(c))).map((c) => ({ id: c.id, y: c.to.y, from: c.page, sel: c.id === S.edit.selected }));
+}
 function decorateEdit(sheet, n) {
-  sheet.renderCues(cuesOn(n), { selectedId: S.edit.selected });
+  sheet.renderCues(cuesOn(n), { selectedId: S.edit.selected, targets: jumpTargets(n) });
 }
 
 function editGo(n) {
   if (n < 1 || n > S.work.pages) return;
-  setPage(n); closeCueEditor(); drawEdit();
+  setPage(n); if (!S.edit.pick) closeCueEditor(); drawEdit();
 }
 
 function buildPalette() {
@@ -725,6 +753,7 @@ function buildPalette() {
 
 function nextNum(type) {
   if (type === 'ACC') return 'TELÓ OBRE';
+  if (type === 'SALT') return '';
   let max = 0;
   for (const c of S.work.cues) if (c.type === type) { const v = parseFloat(c.num); if (!isNaN(v)) max = Math.max(max, Math.floor(v)); }
   return String(max + 1);
@@ -743,6 +772,29 @@ function addCue(type, x, y) {
   S.edit.armed = null;
   $('#ed-palette').querySelectorAll('button').forEach((x) => x.classList.remove('armed'));
   openCueEditor(c.id);
+  if (isJump(c)) startPick(c.id);
+}
+
+// salt: ara cal tocar la línia on continua el text (a qualsevol pàgina)
+function startPick(id) {
+  S.edit.pick = id;
+  $('#v-edit').classList.add('picking');
+  $('#ce-jump-pick').textContent = 'Cancel·la';
+  toast('Ves a la pàgina on continua el text i toca la línia per on es reprèn.', 4500);
+}
+function endPick() {
+  S.edit.pick = null;
+  $('#v-edit').classList.remove('picking');
+  $('#ce-jump-pick').textContent = 'Tria on continua';
+}
+function setJumpTarget(y) {
+  const c = S.work.cues.find((q) => q.id === S.edit.pick);
+  endPick();
+  if (!c) return;
+  pushUndo();
+  c.to = { page: S.page, y: Math.min(0.98, Math.max(0.02, y)) };
+  saveWork();
+  openCueEditor(c.id);
 }
 
 function bindEditPointer() {
@@ -750,7 +802,7 @@ function bindEditPointer() {
   let st = null;
   sh.addEventListener('pointerdown', (e) => {
     const r = sh.getBoundingClientRect();
-    const stk = e.target.closest('.stk');
+    const stk = S.edit.pick ? null : e.target.closest('.stk');
     st = { x: e.clientX, y: e.clientY, r, stk, moved: false, id: e.pointerId };
     if (stk) {
       const c = S.work.cues.find((q) => q.id === stk.dataset.id);
@@ -782,7 +834,8 @@ function bindEditPointer() {
     const dx = e.clientX - s.x, dy = e.clientY - s.y;
     if (s.moved && Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) { editGo(S.page + (dx < 0 ? 1 : -1)); return; }
     if (!s.moved) {
-      if (S.edit.armed) addCue(S.edit.armed, (e.clientX - s.r.left) / s.r.width, (e.clientY - s.r.top) / s.r.height);
+      if (S.edit.pick) setJumpTarget((e.clientY - s.r.top) / s.r.height);
+      else if (S.edit.armed) addCue(S.edit.armed, (e.clientX - s.r.left) / s.r.width, (e.clientY - s.r.top) / s.r.height);
       else if (S.edit.selected) closeCueEditor();
     }
   };
@@ -801,7 +854,9 @@ function openCueEditor(id) {
   if (!c) return closeCueEditor();
   $('#ed-cue').hidden = false; $('#ed-hint').hidden = true;
   const seg = $('#ce-types');
-  seg.replaceChildren(...TYPE_KEYS.map((k) => {
+  const jump = isJump(c);
+  seg.hidden = jump;
+  seg.replaceChildren(...TYPE_KEYS.filter((k) => !CUE_TYPES[k].jump).map((k) => {
     const b = el('button', { 'data-t': k, class: k === c.type ? 'on' : '' }, k);
     if (k === c.type) b.style.background = CUE_TYPES[k].color;
     b.onclick = () => {
@@ -818,6 +873,17 @@ function openCueEditor(id) {
   $('#ce-num-l').style.width = act ? '180px' : '80px';
   $('#ce-num').setAttribute('inputmode', act ? 'text' : 'decimal');
   const acts = $('#ce-acts'); acts.hidden = !act;
+  $('#ce-num-l').hidden = jump;
+  $('#ce-jump').hidden = !jump;
+  if (jump) {
+    const tl = c.to && lineText(S.texts, c.to.page, c.to.y);
+    $('#ce-jump-t').replaceChildren(...(c.to ? ['Continua a la ', el('b', {}, `pàg. ${c.to.page}`), tl ? ` · «${tl.length > 50 ? tl.slice(0, 50) + '…' : tl}»` : ''] : [el('b', {}, 'Encara no has triat on continua')]));
+    const go = $('#ce-jump-go');
+    go.hidden = !c.to;
+    go.textContent = c.to && S.page === c.to.page ? `Torna a la pàg. ${c.page}` : 'Ves on continua';
+    go.onclick = () => { const n = c.to && S.page === c.to.page ? c.page : c.to.page; setPage(n); drawEdit(); openCueEditor(c.id); };
+    $('#ce-jump-pick').textContent = S.edit.pick === c.id ? 'Cancel·la' : 'Tria on continua';
+  }
   if (act) acts.replaceChildren(...ACTIONS.map((a) => el('button', { class: a === c.num ? 'on' : '', onclick: () => { pushUndo(); c.num = a; saveWork(); openCueEditor(id); } }, a)));
   updateRef();
   decorateEdit(editSheet, S.page);
@@ -835,13 +901,14 @@ function updateRef() {
     const clash = S.work.cues.find((o) => o.id !== c.id && o.type !== c.type && String(qlab.cueNumberFor(o)) === String(qn));
     if (clash) ref.append(el('div', { class: 'warn' }, `⚠ A QLab, ${cueLabel(c)} i ${cueLabel(clash)} serien el mateix cue «${qn}». Canvia el número d’un dels dos.`));
   }
-  if (t) ref.append('Entra a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'));
+  if (t && isJump(c)) ref.append('Es llegeix fins a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'), ' i llavors salta.');
+  else if (t) ref.append('Entra a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'));
   else ref.append(S.work.kind === 'scan' && S.work.textPages < S.work.pages ? 'El text d’aquesta pàgina encara s’està llegint (OCR).' : 'No hi ha text en aquesta posició: el mode automàtic farà servir la línia més propera.');
 }
 function duplicates() {
   const seen = new Map(), dup = new Set();
   for (const c of S.work.cues) {
-    if (c.type === 'ACC') continue; // «TELÓ OBRE» pot sortir moltes vegades
+    if (c.type === 'ACC' || isJump(c)) continue; // «TELÓ OBRE» pot sortir moltes vegades
     const k = c.type + ' ' + String(c.num).trim();
     if (seen.has(k)) { dup.add(c.id); dup.add(seen.get(k)); } else seen.set(k, c.id);
   }
@@ -870,6 +937,7 @@ function openCueList() {
 }
 
 function closeCueEditor() {
+  if (S.edit.pick) endPick();
   S.edit.selected = null;
   $('#ed-cue').hidden = true; $('#ed-hint').hidden = false;
   if (editSheet && S.work) decorateEdit(editSheet, S.page);
@@ -897,6 +965,7 @@ function bindEditUi() {
   $('#ce-desc').oninput = (e) => { const c = S.work.cues.find((q) => q.id === S.edit.selected); if (!c) return; c.desc = e.target.value; saveWork(); };
   $('#ce-del').onclick = () => { pushUndo(); S.work.cues = S.work.cues.filter((q) => q.id !== S.edit.selected); saveWork(); closeCueEditor(); };
   $('#ce-ok').onclick = () => closeCueEditor();
+  $('#ce-jump-pick').onclick = () => { if (S.edit.pick) endPick(); else if (S.edit.selected) startPick(S.edit.selected); };
 }
 
 // ---------------- LIVE ----------------
@@ -910,11 +979,16 @@ function enterLive() {
   if (S.prefs.qlab.enabled) qlab.subscribe();
   S.live.following = true;
   S.live.states = new Map();
+  // salts de text: S.page passa a ser la «full» en ordre de lectura
+  S.live.sheets = null;
+  const pdfPage = S.page;
+  buildSheets();
+  S.page = sheetOf(pdfPage);
   if (!book) {
     book = new Book($('#lv-stage'), {
-      count: () => S.work.pages,
+      count: () => liveCount(),
       current: () => S.page,
-      paint: (sheet, n) => paintSheet(sheet, n, decorateLive),
+      paint: (sheet, n) => paintSheet(sheet, pdfOf(n), (sh) => decorateLive(sh, n)),
       afterTurn: (n, how) => onLivePage(n, how),
       onTap: () => false,
       onLongPress: (target) => longPressSticker(target),
@@ -939,16 +1013,20 @@ function setVolumeKeys(on) {
 window.__regidorKey = (k) => { if (S.view === 'live' && book && !document.querySelector('dialog[open]')) book.turn(k === 'next' ? 1 : -1, 'key'); };
 
 function layoutLive() {
-  const { W, H } = fit($('#lv-stage'), S.page);
+  const { W, H } = fit($('#lv-stage'), pdfOf(S.page));
   book.layout(W, H);
   book.showPage(S.page);
-  preload(S.page, W);
+  livePreload(S.page, W);
   updateLiveFooter();
 }
 
+function livePreload(n, W) { preload(pdfOf(n), W, [n + 1, n - 1, n + 2].filter((k) => k >= 1 && k <= liveCount()).map(pdfOf)); }
+// cues d'una full (si una pàgina surt dues vegades per un salt, cada vegada només els seus)
+function cuesOnSheet(n) { const p = pdfOf(n); return S.live.sheets ? cuesOn(p).filter((c) => cueSheet(c) === n) : cuesOn(p); }
 function decorateLive(sheet, n) {
   const sb = S.prefs.qlab.enabled ? qlStandby() : null;
-  sheet.renderCues(cuesOn(n), { visible: new Set(S.prefs.visible), states: S.live.states, standbyId: sb && sb.id });
+  const sh = S.live.sheets && S.live.sheets[n - 1];
+  sheet.renderCues(cuesOnSheet(n), { targets: jumpTargets(pdfOf(n), (c) => !sh || (c.to.y >= sh.y0 - 0.03 && c.to.y <= sh.y1 + 0.03)), visible: new Set(S.prefs.visible), states: S.live.states, standbyId: sb && sb.id });
   if (S.live.mode === 'auto' && S.live.follower && S.live.follower.pos >= 0) {
     const tk = S.live.index.tokens[Math.max(S.live.follower.pos, S.live.vpos ?? -1)];
     const L = tk && S.live.index.lines[tk.line];
@@ -960,9 +1038,9 @@ function onLivePage(n, how) {
   setPage(n);
   updateLiveHeader();
   updateLiveFooter();
-  preload(n, book.W);
+  livePreload(n, book.W);
   if ((how === 'tap' || how === 'drag' || how === 'key') && S.live.qlabFired && S.live.prevPage && n < S.live.prevPage) {
-    for (const c of S.work.cues) if (c.page >= n) S.live.qlabFired.delete(c.id);
+    for (const c of S.work.cues) if (cueSheet(c) >= n) S.live.qlabFired.delete(c.id);
   }
   S.live.prevPage = n;
   if (how === 'tap' || how === 'drag' || how === 'key') {
@@ -971,7 +1049,7 @@ function onLivePage(n, how) {
       // l'usuari ajuda: busquem primer en aquesta pàgina, sense sortir de l'automàtic
       S.live.follower.hintPage(n);
       S.live.pred = null; S.live.vpos = -1; S.live.wantPage = 0;
-      setTrack('search', `Buscant a la pàg. ${n}`);
+      setTrack('search', `Buscant a la pàg. ${pdfOf(n)}`);
       refreshCueStates(false);
     }
     if (hub.role === 'follower' && S.remote && S.remote.page !== n) { S.live.following = false; updateBanner(); }
@@ -980,14 +1058,14 @@ function onLivePage(n, how) {
 }
 
 async function liveGo(n, how = 'jump') {
-  if (n < 1 || n > S.work.pages || n === S.page) return;
+  if (n < 1 || n > liveCount() || n === S.page) return;
   if (Math.abs(n - S.page) === 1) await book.turn(n > S.page ? 1 : -1, how);
   else { await book.showPage(n); onLivePage(n, how); }
 }
 
 function updateLiveHeader() {
-  $('#lv-page').textContent = `Pàg. ${S.page} / ${S.work.pages}`;
-  $('#lc-page').textContent = `${S.page} / ${S.work.pages}`;
+  $('#lv-page').textContent = `Pàg. ${pdfOf(S.page)} / ${S.work.pages}`;
+  $('#lc-page').textContent = `${pdfOf(S.page)} / ${S.work.pages}`;
   const sc = $('#lv-sync');
   sc.hidden = false;
   sc.querySelector('span').textContent = hub.role === 'off' ? '' : hub.role === 'principal' ? `${hub.connectedCount}` : (S.live.following ? 'Seguint' : 'Lliure');
@@ -1002,7 +1080,7 @@ function updateLiveHeader() {
 function updateLiveFooter() {
   if (S.view !== 'live') return;
   updateQlBar();
-  const cs = cuesOn(S.page).filter((c) => S.prefs.visible.includes(c.type));
+  const cs = cuesOnSheet(S.page).filter((c) => S.prefs.visible.includes(c.type) && !isJump(c));
   const first = cs[0];
   $('#lm-color').style.background = first ? CUE_TYPES[first.type].color : '#2A2E36';
   const f = $('#lm-first');
@@ -1101,6 +1179,7 @@ function exitLive() {
   setHidden(false);
   clearInterval(clockTimer);
   S.live.qlabArmed = false;
+  S.page = pdfOf(S.page); S.live.sheets = null;
   if (S.prefs.qlab.enabled) qlab.unsubscribe();
   $('#lv-ql').hidden = true;
   show('lib'); loadWorks();
@@ -1162,14 +1241,14 @@ function setMode(m, silent) {
   S.live.track = null;
   if (S.view === 'live' && S.work) { updateLiveHeader(); if (S.prefs.qlab.enabled) requestAnimationFrame(() => layoutLive()); }
   if (m === 'auto') startAuto();
-  else { S.live.follower = null; S.live.states = new Map(); if (book && S.work && S.view === 'live') paintSheet(book.top, S.page, decorateLive); }
+  else { S.live.follower = null; S.live.states = new Map(); if (book && S.work && S.view === 'live') livePaint(); }
 }
 
 function startAuto() {
   const w = S.work;
   const withText = Object.values(S.texts).filter((l) => l && l.length).length;
   if (withText < w.pages) toast(`Text disponible a ${withText} de ${w.pages} pàgines. A les altres el seguiment no funcionarà fins que s’hagin llegit (es llegeixen a la biblioteca).`, 4500);
-  S.live.index = buildIndex(S.texts, w.pages);
+  S.live.index = buildIndex(S.texts, w.pages, S.live.sheets);
   if (S.live.index.tokens.length < 10) {
     toast(withText ? `S’ha trobat text a ${withText} pàgines però no hi ha rèpliques per seguir. Envia’m el PDF per revisar-ho.` : 'Aquest PDF encara no té text llegit. Deixa’l uns minuts a la biblioteca perquè el llegeixi (OCR) i torna-ho a provar.', 6000, true);
     setMode('manual'); return;
@@ -1178,8 +1257,7 @@ function startAuto() {
   S.live.vocab = null;
   const first = S.live.index.tokens.findIndex((t) => t.page >= S.page);
   S.live.follower.setPos(first - 1);
-  S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx);
-  markIntervalActions();
+  S.live.anchors = liveAnchors(w);
   S.live.fired = new Set(S.live.anchors.filter((a) => a.idx <= S.live.follower.pos).map((a) => a.cue.id));
   S.live.lastAccept = 0; S.live.lastHeardChange = 0; S.live.lost = false;
   S.live.pred = null; S.live.vpos = -1; S.live.qlabWait = new Map(); S.live.everAccepted = false; S.live.rate = 3; S.live.speakTotal = 0; S.live.speakAtAccept = 0;
@@ -1269,7 +1347,7 @@ function updateTrack() {
   const sinceAccept = now - S.live.lastAccept;
   const speaking = now - S.live.lastHeardChange < 3000;
   const f = S.live.follower;
-  if (f.hintUntil && now < f.hintUntil) { setTrack('search', `Buscant a la pàg. ${S.page}`); return; }
+  if (f.hintUntil && now < f.hintUntil) { setTrack('search', `Buscant a la pàg. ${pdfOf(S.page)}`); return; }
   // encara no ha començat l'obra (públic entrant): no és «perdut»
   if (f.pos < 0 && !S.live.everAccepted) { setTrack('wait', 'Esperant l’inici'); return; }
   if (f.wait && sinceAccept > 2500) { setTrack('wait', f.wait.kind === 'music' ? '♪ Música · esperant el text' : 'Entreacte · esperant la part següent'); return; }
@@ -1354,7 +1432,7 @@ function onHeard(words, raw, burst) {
 // quantes pàgines seguides sense text hi ha a partir de la n
 function blankRun(n) {
   const toks = S.live.index.tokens; let k = 0;
-  while (n + k <= S.work.pages && !toks.some((t) => t.page === n + k)) k++;
+  while (n + k <= liveCount() && !toks.some((t) => t.page === n + k)) k++;
   return k;
 }
 
@@ -1419,7 +1497,7 @@ function onPos(pos, predicted) {
   const toks = S.live.index.tokens;
   let target = tk.page;
   // passa la pàgina uns quants mots abans d'acabar-la (com faries tu)
-  if (target === S.page && S.prefs.autoTurn && S.prefs.turnEarly > 0 && S.page < S.work.pages) {
+  if (target === S.page && S.prefs.autoTurn && S.prefs.turnEarly > 0 && S.page < liveCount()) {
     const end = S.live.follower.endOfPage(S.page);
     // (a la pàgina següent encara que sigui en blanc: si és un entreacte hi pot haver cues)
     if (end < toks.length && end - 1 - vp < S.prefs.turnEarly && end - 1 - vp >= 0 && Date.now() - S.live.lastAccept < 8000) target = S.page + 1;
@@ -1500,6 +1578,12 @@ function refreshCueStates(fire, jump = 0) {
   $('#la-now-d').textContent = active ? (S.live.nowCue.desc || '') : '';
 }
 
+// posició de cada cue al guió (els salts no es disparen: només canvien l'ordre de lectura)
+function liveAnchors(w) {
+  const a = w.cues.filter((c) => !isJump(c)).map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c, cueSheet(c)).idx })).sort((x, y) => x.idx - y.idx);
+  S.live.anchors = a; markIntervalActions();
+  return a;
+}
 // una etiqueta «MITJA PART» fa que, en arribar-hi, el seguiment esperi (com en un entreacte del guió)
 function markIntervalActions() {
   const toks = S.live.index && S.live.index.tokens;
@@ -1538,7 +1622,7 @@ function sendQlab(c) {
 // ---------------- QLab: GO · standby · Panic ----------------
 // cues que van a QLab, en l'ordre del guió
 function qlList() {
-  return S.work.cues.filter((c) => qlab.cueNumberFor(c) != null).sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
+  return S.work.cues.filter((c) => !isJump(c) && qlab.cueNumberFor(c) != null).map((c) => [cueSheet(c), c]).sort((a, b) => a[0] - b[0] || a[1].y - b[1].y || a[1].x - b[1].x).map((e) => e[1]);
 }
 // el cue en standby: el següent després de l'últim GO (com el playhead de QLab);
 // si t'has mogut lluny de la pàgina, es torna a situar on ets
@@ -1547,14 +1631,14 @@ function qlStandby() {
   const L = qlList();
   if (!L.length) return null;
   let i = S.live.qlNext ?? -1;
-  const off = (c) => c.page < S.page - 1 || c.page > S.page + 1;
+  const off = (c) => { const k = cueSheet(c); return k < S.page - 1 || k > S.page + 1; };
   if (i < 0 || i >= L.length || off(L[i]) && !S.live.qlPinned) {
     const f = S.live.follower;
     if (S.live.mode === 'auto' && f && f.pos >= 0) {
       const at = new Map(S.live.anchors.map((a) => [a.cue.id, a.idx]));
       i = L.findIndex((c) => !S.live.qlabFired.has(c.id) && (at.get(c.id) ?? -1) >= f.pos - 2);
-    } else i = L.findIndex((c) => c.page >= S.page && !S.live.qlabFired.has(c.id));
-    if (i >= 0 && off(L[i]) && L[i].page < S.page) i = -1;
+    } else i = L.findIndex((c) => cueSheet(c) >= S.page && !S.live.qlabFired.has(c.id));
+    if (i >= 0 && off(L[i]) && cueSheet(L[i]) < S.page) i = -1;
   }
   S.live.qlNext = i;
   return i >= 0 ? L[i] : null;
@@ -1622,7 +1706,7 @@ function bindLiveUi() {
   $('#lv-hide').onclick = () => setHidden(true);
   $('#lv-show').onclick = () => setHidden(false);
   $('#lv-exit').onclick = () => exitLive();
-  $('#lv-page').onclick = () => { const n = parseInt(prompt(`Ves a la pàgina (1–${S.work.pages})`, S.page), 10); if (n) liveGo(n, 'tap'); };
+  $('#lv-page').onclick = () => { const n = parseInt(prompt(`Ves a la pàgina (1–${S.work.pages})`, pdfOf(S.page)), 10); if (n) liveGo(sheetOf(n), 'tap'); };
   $('#lv-filter').onclick = () => openFilter();
   $('#lc-exit').onclick = () => exitLive();
   $('#lc-page').onclick = () => $('#lv-page').click();
@@ -1693,7 +1777,7 @@ function openFilter() {
     b.onclick = () => {
       S.prefs.visible = on ? S.prefs.visible.filter((x) => x !== k) : [...S.prefs.visible, k];
       savePrefs(); render();
-      if (S.view === 'live') { paintSheet(book.top, S.page, decorateLive); updateLiveFooter(); }
+      if (S.view === 'live') { livePaint(); updateLiveFooter(); }
     };
     return b;
   }));
@@ -1780,7 +1864,7 @@ function renderDevices() {
 
 function broadcastState() {
   if (hub.role === 'off' || !S.work) return;
-  hub.broadcast({ type: 'state', hash: S.work.hash, title: S.work.title, page: S.page, following: S.live.following, live: S.view === 'live' });
+  hub.broadcast({ type: 'state', hash: S.work.hash, title: S.work.title, page: S.view === 'live' ? pdfOf(S.page) : S.page, sheet: S.view === 'live' ? S.page : 0, following: S.live.following, live: S.view === 'live' });
 }
 
 function updateBanner() {
@@ -1815,7 +1899,7 @@ hub.addEventListener('message', async (e) => {
     S.remote = { hash: msg.hash, page: msg.page, title: msg.title };
     const have = S.works.find((w) => w.hash === msg.hash) || (await db.all('works')).find((w) => w.hash === msg.hash);
     if (!have && !S._asked) { S._asked = msg.hash; hub.send(peer, { type: 'need', hash: msg.hash }); toast('Rebent el guió del principal…'); }
-    if (S.view === 'live' && S.work && S.work.hash === msg.hash && S.live.following && msg.page !== S.page) liveGo(msg.page, 'sync');
+    if (S.view === 'live' && S.work && S.work.hash === msg.hash && S.live.following) { const t = msg.sheet || sheetOf(msg.page); if (t !== S.page) liveGo(t, 'sync'); }
     updateBanner();
   }
   if (msg.type === 'need' && hub.role === 'principal') sendWorkTo(peer, msg.hash);
@@ -1867,8 +1951,12 @@ async function applyRemoteCues(msg) {
     S.work = w;
     if (S.view === 'edit') { if (!w.cues.find((c) => c.id === S.edit.selected)) closeCueEditor(); else decorateEdit(editSheet, S.page); }
     if (S.view === 'live') {
-      if (S.live.follower) { S.live.anchors = w.cues.map((c) => ({ cue: c, idx: cueAnchor(S.live.index, c).idx })).sort((a, b) => a.idx - b.idx); markIntervalActions(); }
-      paintSheet(book.top, S.page, decorateLive); updateLiveFooter();
+      if (jumpsKey(w) !== S.live.jumpsKey) {
+        // han canviat els salts: nou ordre de lectura
+        const p = pdfOf(S.page); buildSheets(); S.page = sheetOf(p); book.showPage(S.page);
+        if (S.live.mode === 'auto') setMode('auto', true);
+      } else if (S.live.follower) liveAnchors(w);
+      livePaint(); updateLiveFooter();
     }
   }
 }
@@ -1918,7 +2006,8 @@ async function openSettings() {
   const grid = $('#ql-types');
   grid.replaceChildren();
   for (const k of TYPE_KEYS) {
-    const t = (q.types[k] ||= { on: false, tpl: "{n}" });
+    if (CUE_TYPES[k].jump) continue;
+    const t = (q.types[k] ||= { on: false, tpl: '{n}' });
     const cb = el('input', { type: 'checkbox' }); cb.checked = t.on;
     cb.onchange = () => { t.on = cb.checked; saveQlab(); };
     grid.append(el('label', {}, el('span', { class: 'sw-type', style: `background:${CUE_TYPES[k].color}` }, k), el('span', { class: 'nm' }, CUE_TYPES[k].name), el('span', { class: 'sw' }, cb, el('i'))));
@@ -2208,6 +2297,7 @@ async function init() {
     }, 1500);
   }
   // 1.20: etiquetes d'acció (teló, mitja part...): visibles i, per defecte, sense tocar QLab
+  if (!saved.m24) { if (!S.prefs.visible.includes('SALT')) S.prefs.visible.push('SALT'); S.prefs.m24 = true; savePrefs(); }
   if (!saved.m23) { if (!S.prefs.visible.includes('ACC')) S.prefs.visible.push('ACC'); S.prefs.qlab.types.ACC ||= { on: false, tpl: '{n}' }; S.prefs.m23 = true; savePrefs(); }
   // 1.17: el número del sticker és el número de cue de QLab (sense plantilles)
   if (!saved.m22) { for (const k of Object.keys(S.prefs.qlab.types)) S.prefs.qlab.types[k].tpl = '{n}'; S.prefs.m22 = true; savePrefs(); }
@@ -2262,7 +2352,7 @@ async function init() {
     } catch (e) { toast('No s’ha pogut obrir el PDF'); }
   };
   if (window.RegidorNative) { const n = window.RegidorNative.pendingIncoming(); if (n) window.__regidorIncoming(n); }
-  window.__regidor = { S, hub, qlab, book: () => book, importPdf, openWork, liveGo, onHeard, updateQlBar, redrawLiveCues };
+  window.__regidor = { S, hub, qlab, book: () => book, importPdf, openWork, liveGo, onHeard, updateQlBar, redrawLiveCues, saveWork, flushSave };
 }
 
 init();

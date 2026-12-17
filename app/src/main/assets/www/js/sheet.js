@@ -7,12 +7,19 @@ export const CUE_TYPES = {
   FX: { name: 'Efectes', short: 'Efectes', color: '#C58CFF' },
   // accions d'escena (teló, mitja part, fosc...): el «número» és el text de l'acció
   ACC: { name: 'Acció', short: 'Acció', color: '#F2F2EE', action: true },
+  // salt de text: es llegeix fins aquí i es continua a una altra pàgina (c.to = {page, y})
+  SALT: { name: 'Salt de text', short: 'Salt', color: '#FF9F43', jump: true },
 };
+export const isJump = (c) => !!c && c.type === 'SALT';
 export const ACTIONS = ['TELÓ OBRE', 'TELÓ TANCA', 'MITJA PART', 'FOSC', 'FI'];
 export const isIntervalAction = (c) => c && c.type === 'ACC' && /^\s*(MITJA\s*PART|ENTREACTE|DESCANS)\b/i.test(c.num || '');
 export const TYPE_KEYS = Object.keys(CUE_TYPES);
 
-export function cueLabel(c) { return c.type === 'ACC' ? String(c.num || 'ACCIÓ') : `${c.type} ${c.num}`; }
+export function cueLabel(c) {
+  if (c.type === 'ACC') return String(c.num || 'ACCIÓ');
+  if (c.type === 'SALT') return c.to ? `➜ PÀG. ${c.to.page}` : '➜ ?';
+  return `${c.type} ${c.num}`;
+}
 
 export class Sheet {
   constructor(extraClass = '') {
@@ -65,7 +72,7 @@ export class Sheet {
 
   // cues: llista de cues d'aquesta pàgina
   renderCues(cues, opts = {}) {
-    const { visible = null, selectedId = null, states = null, label = null, standbyId = null } = opts;
+    const { visible = null, selectedId = null, states = null, label = null, standbyId = null, targets = null } = opts;
     const fs = Math.max(10, Math.min(18, this.W * 0.022));
     const frag = document.createDocumentFragment();
     for (const c of cues) {
@@ -78,6 +85,7 @@ export class Sheet {
       const st = states && states.get(c.id);
       if (st) d.classList.add(st);
       if (t.action) d.classList.add('act');
+      if (t.jump) d.classList.add('jmp');
       d.dataset.id = c.id;
       d.style.setProperty('--c', t.color);
       d.style.left = (c.x * this.W) + 'px';
@@ -85,11 +93,21 @@ export class Sheet {
       d.style.fontSize = fs + 'px';
       d.style.setProperty('--r', (c.rot || 0) + 'deg');
       const go = document.createElement('span');
-      go.className = 'go'; go.textContent = 'GO';
+      go.className = 'go'; go.textContent = t.jump ? 'SALT' : 'GO';
       const lb = document.createElement('span');
       lb.textContent = label ? label(c) : cueLabel(c);
       d.append(go, lb);
       frag.append(d);
+    }
+    // on continua el text després d'un salt: «⤷ de pàg. 3» al marge esquerre
+    for (const tg of targets || []) {
+      const m = document.createElement('div');
+      m.className = 'jt' + (tg.sel ? ' sel' : '');
+      m.dataset.id = tg.id;
+      m.style.top = (tg.y * this.H) + 'px';
+      m.style.fontSize = Math.max(9, fs * 0.8) + 'px';
+      m.textContent = `⤷ de pàg. ${tg.from}`;
+      frag.append(m);
     }
     this.layer.replaceChildren(frag);
     // que cap sticker surti de la pàgina
