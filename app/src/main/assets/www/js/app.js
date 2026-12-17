@@ -753,7 +753,7 @@ function bindEditPointer() {
     st = { x: e.clientX, y: e.clientY, r, stk, moved: false, id: e.pointerId };
     if (stk) {
       const c = S.work.cues.find((q) => q.id === stk.dataset.id);
-      st.cue = c; st.ox = c.x; st.oy = c.y;
+      if (c) { st.cue = c; st.ox = c.x; st.oy = c.y; }
     }
     sh.setPointerCapture(e.pointerId);
   });
@@ -786,7 +786,12 @@ function bindEditPointer() {
     }
   };
   sh.addEventListener('pointerup', end);
-  sh.addEventListener('pointercancel', end);
+  // un gest cancel·lat pel sistema no és un toc: només desem si s'estava arrossegant un sticker
+  sh.addEventListener('pointercancel', (e) => {
+    if (!st || e.pointerId !== st.id) return;
+    const s = st; st = null;
+    if (s.cue && s.moved) { saveWork(); updateRef(); decorateEdit(editSheet, S.page); }
+  });
 }
 
 function openCueEditor(id) {
