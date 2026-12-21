@@ -5,12 +5,15 @@ export const CUE_TYPES = {
   VQ: { name: 'Vídeo', short: 'Vídeo', color: '#FFD23F' },
   MQ: { name: 'Maquinària', short: 'Maquin.', color: '#5AA9FF' },
   FX: { name: 'Efectes', short: 'Efectes', color: '#C58CFF' },
+  MIC: { name: 'Micròfons', short: 'Micros', color: '#FF8FD0' },
   // accions d'escena (teló, mitja part, fosc...): el «número» és el text de l'acció
   ACC: { name: 'Acció', short: 'Acció', color: '#F2F2EE', action: true },
   // salt de text: es llegeix fins aquí i es continua a una altra pàgina (c.to = {page, y})
   SALT: { name: 'Salt de text', short: 'Salt', color: '#FF9F43', jump: true },
 };
 export const isJump = (c) => !!c && c.type === 'SALT';
+// tipus d'efecte (FX): es mostra a l'etiqueta («GO FX 3 FUM»)
+export const FX_KINDS = { FUM: 'Fum', PIRO: 'Pirotècnia' };
 export const ACTIONS = ['TELÓ OBRE', 'TELÓ TANCA', 'MITJA PART', 'FOSC', 'FI'];
 export const isIntervalAction = (c) => c && c.type === 'ACC' && /^\s*(MITJA\s*PART|ENTREACTE|DESCANS)\b/i.test(c.num || '');
 export const TYPE_KEYS = Object.keys(CUE_TYPES);
@@ -18,6 +21,7 @@ export const TYPE_KEYS = Object.keys(CUE_TYPES);
 export function cueLabel(c) {
   if (c.type === 'ACC') return String(c.num || 'ACCIÓ');
   if (c.type === 'SALT') return c.to ? `➜ PÀG. ${c.to.page}` : '➜ ?';
+  if (c.type === 'FX' && FX_KINDS[c.kind]) return `FX ${c.num} ${c.kind}`;
   return `${c.type} ${c.num}`;
 }
 

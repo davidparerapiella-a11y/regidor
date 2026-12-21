@@ -2,7 +2,7 @@
 import * as db from './db.js';
 import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, pageSize, textLooksValid, TEXT_VERSION } from './pdfdoc.js';
 import { ocrCanvas } from './ocr.js';
-import { Sheet, CUE_TYPES, TYPE_KEYS, ACTIONS, isIntervalAction, isJump, cueLabel } from './sheet.js';
+import { Sheet, CUE_TYPES, TYPE_KEYS, ACTIONS, FX_KINDS, isIntervalAction, isJump, cueLabel } from './sheet.js';
 import { Book } from './book.js';
 import { buildIndex, readingOrder, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, WhisperEngine, hasWhisper, whisperStatus, WHISPER_MODEL_URL, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
 import { SyncHub, qrSvg, QrScanner } from './sync.js';
@@ -862,7 +862,7 @@ function openCueEditor(id) {
     b.onclick = () => {
       pushUndo();
       if ((k === 'ACC') !== (c.type === 'ACC')) c.num = nextNum(k);
-      c.type = k; saveWork(); openCueEditor(id);
+      c.type = k; if (k !== 'FX') delete c.kind; saveWork(); openCueEditor(id);
     };
     return b;
   }));
@@ -872,7 +872,8 @@ function openCueEditor(id) {
   $('#ce-num-t').textContent = act ? 'Acció' : 'Número';
   $('#ce-num-l').style.width = act ? '180px' : '80px';
   $('#ce-num').setAttribute('inputmode', act ? 'text' : 'decimal');
-  const acts = $('#ce-acts'); acts.hidden = !act;
+  const fx = c.type === 'FX';
+  const acts = $('#ce-acts'); acts.hidden = !(act || fx);
   $('#ce-num-l').hidden = jump;
   $('#ce-jump').hidden = !jump;
   if (jump) {
@@ -884,6 +885,8 @@ function openCueEditor(id) {
     go.onclick = () => { const n = c.to && S.page === c.to.page ? c.page : c.to.page; setPage(n); drawEdit(); openCueEditor(c.id); };
     $('#ce-jump-pick').textContent = S.edit.pick === c.id ? 'Cancel·la' : 'Tria on continua';
   }
+  // efectes: fum o pirotècnia (tornar-lo a tocar el treu)
+  if (fx) acts.replaceChildren(...Object.entries(FX_KINDS).map(([k, name]) => el('button', { class: c.kind === k ? 'on' : '', onclick: () => { pushUndo(); if (c.kind === k) delete c.kind; else c.kind = k; saveWork(); openCueEditor(id); } }, name)));
   if (act) acts.replaceChildren(...ACTIONS.map((a) => el('button', { class: a === c.num ? 'on' : '', onclick: () => { pushUndo(); c.num = a; saveWork(); openCueEditor(id); } }, a)));
   updateRef();
   decorateEdit(editSheet, S.page);
@@ -2297,6 +2300,7 @@ async function init() {
     }, 1500);
   }
   // 1.20: etiquetes d'acció (teló, mitja part...): visibles i, per defecte, sense tocar QLab
+  if (!saved.m25) { if (!S.prefs.visible.includes('MIC')) S.prefs.visible.push('MIC'); S.prefs.qlab.types.MIC ||= { on: false, tpl: '{n}' }; S.prefs.m25 = true; savePrefs(); }
   if (!saved.m24) { if (!S.prefs.visible.includes('SALT')) S.prefs.visible.push('SALT'); S.prefs.m24 = true; savePrefs(); }
   if (!saved.m23) { if (!S.prefs.visible.includes('ACC')) S.prefs.visible.push('ACC'); S.prefs.qlab.types.ACC ||= { on: false, tpl: '{n}' }; S.prefs.m23 = true; savePrefs(); }
   // 1.17: el número del sticker és el número de cue de QLab (sense plantilles)
