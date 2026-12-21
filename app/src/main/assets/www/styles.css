@@ -305,3 +305,13 @@ dialog.full .dlg{max-height:92vh}
 .ce-jump{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
 .ce-jump b{font-weight:700}
 #v-edit.picking #ed-stage{outline:3px solid #FF9F43;outline-offset:-3px}
+
+/* propera cue sota el guió: alçada fixa i baixa perquè el guió no s'encongeixi */
+.lv-next{flex:none;height:50px;display:flex;align-items:stretch;gap:6px;padding:5px 8px;background:#101115;border-top:1px solid #23252B;overflow:hidden}
+.lv-next .nx{flex:1 1 0;min-width:0;display:flex;align-items:center;gap:8px;background:#1B1D22;border-radius:8px;border-left:5px solid var(--c);padding:0 10px}
+.lv-next .nx b{flex:none;font:800 15px/1 Inter,Helvetica,Arial,sans-serif;color:#141414;background:var(--c);border-radius:5px;padding:5px 7px;white-space:nowrap}
+.lv-next .nx span{flex:1;min-width:0;font-size:13px;line-height:1.25;color:#C9CCD3;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.lv-next .nx i{flex:none;font-style:normal;font-size:11px;color:#8A8F99;white-space:nowrap}
+.lv-next .nx.near{background:#24262C}
+.lv-next .nx-more{flex:none;align-self:center;font-size:12px;font-weight:700;color:#8A8F99;padding:0 4px}
+.lv-next .nx-empty{align-self:center;color:#5E636D;font-size:13px;padding-left:6px}

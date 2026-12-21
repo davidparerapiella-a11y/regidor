@@ -982,6 +982,7 @@ function enterLive() {
   if (S.prefs.qlab.enabled) qlab.subscribe();
   S.live.following = true;
   S.live.states = new Map();
+  S.live.nextKey = null;
   // salts de text: S.page passa a ser la «full» en ordre de lectura
   S.live.sheets = null;
   const pdfPage = S.page;
@@ -1080,8 +1081,53 @@ function updateLiveHeader() {
   qc.lastChild.textContent = S.prefs.qlab.fireOnAuto && S.live.mode === 'auto' ? 'QLab AUTO' : 'QLab';
 }
 
+// propera cue sota el guió, amb les notes; si n'hi ha 2 o 3 de juntes (≤ 12 paraules), totes
+const NEXT_GAP = 12;
+function renderNext(list, pos) {
+  const box = $('#lv-next');
+  if (!box) return;
+  let group = [];
+  if (list.length) {
+    const first = list[0];
+    group = list.filter((a) => a.idx - first.idx <= NEXT_GAP);
+  }
+  const left = group.length && pos >= 0 ? group[0].idx - pos : null;
+  const near = left != null && left <= S.prefs.standbyWords;
+  const key = group.map((a) => a.cue.id + (a.cue.desc || '') + a.cue.num + (a.cue.kind || '')).join('|') + (near ? '·n' : '') + (left != null ? '·c' : '');
+  // el compte de paraules canvia sovint: només el text, sense refer la barra
+  const countTxt = left == null ? '' : left <= 1 ? 'ara' : `en ${left} par.`;
+  if (key === S.live.nextKey) { const ci = box.querySelector('.nx i'); if (ci && ci.textContent !== countTxt) ci.textContent = countTxt; return; }
+  S.live.nextKey = key;
+  if (!group.length) { box.classList.remove('many'); box.replaceChildren(el('span', { class: 'nx-empty' }, 'Cap cue més')); return; }
+  const shown = group.slice(0, 3);
+  box.classList.toggle('many', shown.length > 1);
+  box.replaceChildren(...shown.map((a, i) => {
+    const c = a.cue, t = CUE_TYPES[c.type];
+    const card = el('div', { class: 'nx' + (near ? ' near' : ''), style: `--c:${t.color}` },
+      el('b', {}, 'GO ' + cueLabel(c)),
+      el('span', {}, c.desc || ''));
+    if (i === 0 && left != null) card.append(el('i', {}, countTxt));
+    return card;
+  }), ...(group.length > 3 ? [el('span', { class: 'nx-more' }, `+${group.length - 3}`)] : []));
+}
+// sense seguiment (encara carregant): les cues per ordre a partir d'aquesta pàgina
+function renderNextManual() {
+  const f = S.live.follower;
+  if (f && S.live.anchors) {
+    renderNext(S.live.anchors.filter((a) => a.idx > f.pos && !S.live.fired.has(a.cue.id) && S.prefs.visible.includes(a.cue.type)), f.pos);
+    return;
+  }
+  const cs = S.work.cues.filter((c) => !isJump(c) && S.prefs.visible.includes(c.type) && !(S.live.fired && S.live.fired.has(c.id)))
+    .map((c) => ({ cue: c, k: cueSheet(c) })).filter((e) => e.k >= S.page)
+    .sort((a, b) => a.k - b.k || a.cue.y - b.cue.y || a.cue.x - b.cue.x);
+  // «idx» aproximat: mateixa línia o molt a prop = junts
+  const list = cs.map((e) => ({ cue: e.cue, idx: e.k * 1000 + Math.round(e.cue.y * 200) }));
+  renderNext(list, -1);
+}
+
 function updateLiveFooter() {
   if (S.view !== 'live') return;
+  renderNextManual();
   updateQlBar();
   const cs = cuesOnSheet(S.page).filter((c) => S.prefs.visible.includes(c.type) && !isJump(c));
   const first = cs[0];
@@ -1573,6 +1619,7 @@ function refreshCueStates(fire, jump = 0) {
     sb.replaceChildren(el('span', { style: `color:${CUE_TYPES[standby.cue.type].color}` }, cueLabel(standby.cue)));
     sbd.textContent = (left <= S.prefs.standbyWords ? `en ${left} paraules` : `pàg. ${standby.cue.page}`) + (standby.cue.desc ? ' · ' + standby.cue.desc : '') + (after ? ` · després ${cueLabel(after.cue)}` : '');
   } else { sb.textContent = '—'; sbd.textContent = ''; }
+  renderNext(S.live.anchors.filter((a) => a.idx > pos && S.prefs.visible.includes(a.cue.type)), pos);
   const nc = $('#la-now');
   const active = S.live.nowCue && Date.now() - S.live.nowAt < 6000;
   nc.classList.toggle('go', !!active);
