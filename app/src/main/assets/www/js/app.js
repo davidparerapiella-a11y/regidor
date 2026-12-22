@@ -1215,7 +1215,6 @@ function renderClock() {
   if (S.view !== 'live') return;
   const now = new Date();
   $('#lc-now').replaceChildren(el('span', {}, `${pad2(now.getHours())}:${pad2(now.getMinutes())}`, el('small', {}, `:${pad2(now.getSeconds())}`)));
-  drawShowLine();
   const c = showClock(), btn = $('#lc-count');
   let k = '', v = '', over = false;
   if (c.ph === 'pre') {
@@ -1226,29 +1225,6 @@ function renderClock() {
   else if (c.ph === 'int') { const d = c.t0 + (S.prefs.intervalMin || 15) * 60e3 - Date.now(); over = d < 0; k = 'ENTREACTE'; v = (over ? '+' : '') + fmtDur(d); }
   btn.dataset.ph = c.ph; btn.classList.toggle('over', over);
   $('#lc-k').textContent = k; $('#lc-v').textContent = v;
-}
-// Línia de la funció: tota l'obra d'esquerra a dreta, amb cada cue del seu color i on som ara
-function drawShowLine() {
-  const cv = $('#lv-line'), I = S.live.index, f = S.live.follower;
-  if (!cv.clientWidth || !I || !f) return;
-  const r = Math.min(window.devicePixelRatio || 1, 2.5), W = cv.clientWidth, H = cv.clientHeight, n = I.tokens.length;
-  if (cv.width !== Math.round(W * r)) { cv.width = Math.round(W * r); cv.height = Math.round(H * r); }
-  const g = cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
-  const x = (i) => 14 + (W - 28) * Math.max(0, Math.min(1, i / n)), pos = Math.max(f.pos, 0), y = H / 2 + 1;
-  // un tros per acte: es talla on hi ha entreacte
-  let a = 0; const seg = [];
-  for (let i = 0; i < n; i++) if (I.tokens[i].waitAfter === 'blank') { seg.push([a, i]); a = i + 1; }
-  seg.push([a, n]);
-  for (const [p, q] of seg) {
-    g.fillStyle = '#2B3D50'; g.fillRect(x(p), y - 1.5, Math.max(1, x(q) - x(p) - (q < n ? 7 : 0)), 3);
-    if (pos > p) { g.fillStyle = '#7C93A8'; g.fillRect(x(p), y - 1.5, x(Math.min(pos, q)) - x(p), 3); }
-  }
-  for (const c of S.live.anchors) {
-    if (!S.prefs.visible.includes(c.cue.type)) continue;
-    g.globalAlpha = c.idx <= pos ? 0.35 : 1; g.fillStyle = CUE_TYPES[c.cue.type].color; g.fillRect(Math.round(x(c.idx)) - 1.5, y - 7, 3, 14);
-  }
-  g.globalAlpha = 1; g.fillStyle = '#FFC857'; const px = x(pos);
-  g.beginPath(); g.moveTo(px - 6, 0); g.lineTo(px + 6, 0); g.lineTo(px, 7); g.fill(); g.fillRect(px - 1, 5, 2, H - 6);
 }
 function applyLook() {
   setPaper(S.prefs.paper || 'blanc');
