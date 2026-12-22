@@ -105,12 +105,14 @@ export function runningLines(texts, pageCount) {
   return (L) => { if (!out.size || !edge(L)) return false; const k = key(L); for (const o of out) { const i = o.lastIndexOf('@'); if (o.slice(0, i) === k && Math.abs(+o.slice(i + 1) - L.y0) < 0.012) return true; } return false; };
 }
 
+const INTERVAL_LINE = /^\s*(FI\b.{1,25}\b(ACTE|PART)|ENTREACTE|DESCANS|INTERMEDI|MITJA\s+PART|PAUSA)\b/u;
 export function buildIndex(texts, pageCount, sheets = null) {
   const isRunning = runningLines(texts, pageCount);
   const tokens = []; // {w, page, line, x, turn, waitAfter}
   const lines = [];  // {page, y0, y1, first, last}  (first/last = índexs de token, -1 si cap)
   let depth = 0, depthLines = 0;
   let turn = 0, newTurn = false, wait = '';
+  let inter = false;  // hi ha un entreacte escrit pendent d'enganxar a l'última paraula de l'acte
   // pàgines «en blanc»: sense text o amb només 1-3 paraules (portades de «SEGONA PART», brutícia d'OCR...)
   const realWords = (n) => (texts[n] || []).reduce((a, L) => a + normWords(L.t).filter((w) => w.length > 1).length, 0);
   let prevPageHadText = false;
@@ -124,6 +126,8 @@ export function buildIndex(texts, pageCount, sheets = null) {
     if (blank) {
       for (const L of ls) lines.push({ page: n, pdf, y0: L.y0, y1: L.y1, x0: L.x0, x1: L.x1, first: -1, last: -1, words: [] });
       if (prevPageHadText) { wait = wait || 'blank'; newTurn = true; }
+      // una pàgina que només diu «ENTREACTE»
+      if (ls.some((L) => INTERVAL_LINE.test(L.t) && !/^\s*PAUSA/.test(L.t))) inter = true;
       continue;
     }
     prevPageHadText = true;
@@ -152,7 +156,7 @@ export function buildIndex(texts, pageCount, sheets = null) {
         // «1-BON DIA», «3 - CANÇÓ DEL BAR»: comença una cançó → esperem la lletra
         if (/^\s*\d+\s*[-–—.]\s*\p{L}/u.test(L.t)) { wait = 'music'; newTurn = true; }
         // «FI DEL PRIMER ACTE», «ENTREACTE», «DESCANS»: entreacte → esperem la part següent
-        else if (/^\s*(FI\s+(DEL?|DE\s+LA)\s+\S+\s+(ACTE|PART)|ENTREACTE|DESCANS|INTERMEDI|PAUSA)\b/u.test(L.t)) { wait = 'blank'; newTurn = true; }
+        else if (INTERVAL_LINE.test(L.t)) { wait = 'blank'; inter = inter || !/^\s*PAUSA/.test(L.t); newTurn = true; }
         else if (/^\s*(ESCENA|ACTE|QUADRE|PR[OÒ]LEG|EP[IÍ]LEG|PRIMER|SEGON|TERCER|PRIMERA|SEGONA|TERCERA)\b/u.test(L.t)) newTurn = true;
         continue;
       }
@@ -172,6 +176,8 @@ export function buildIndex(texts, pageCount, sheets = null) {
           const ti = tokens.length;
           if (newTurn && ti > 0) { turn++; newTurn = false; }
           if (wait && ti > 0) tokens[ti - 1].waitAfter = wait;
+          if (inter && ti > 0) tokens[ti - 1].interval = true;   // entreacte escrit al guió (una pàgina en blanc no ho és)
+          inter = false;
           wait = '';
           tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, pdf, line: li, wi, x, x1: w.x1, turn, b: w.b ? 1 : 0 });
           if (entry.first < 0) entry.first = ti;

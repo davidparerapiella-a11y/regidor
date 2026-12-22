@@ -489,3 +489,4 @@ details.fins[open] summary::after{transform:rotate(225deg)}
 .cw-l button.on{background:var(--c);color:#17202A;font-weight:700}
 .cw-l span{padding:0 4px;color:var(--mu);font-size:16px}
 .wm{mix-blend-mode:multiply}#v-live[data-paper=fosc] .wm{mix-blend-mode:normal}
+.cue-editor .ce-min{display:flex;flex-direction:row;align-items:center;gap:8px;font-size:15px;margin-left:8px}.ce-min .inp{width:78px;text-align:center}

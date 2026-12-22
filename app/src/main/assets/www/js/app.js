@@ -106,22 +106,19 @@ async function loadWorks() {
   if (all.some((w) => w.order === undefined)) {
     all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     let i = 0;
-    for (const w of all) { if (w.order === undefined) { w.order = i; await db.put('works', w.id, w); } i++; }
+    for (const w of all) { if (w.order === undefined) { const o = w.order = i; await db.update('works', w.id, (x) => { x.order = o; }); } i++; }
   }
   S.works = sortWorks(all);
   renderLib();
   modelBanner();
 }
 
-// canvia uns camps d'una obra sense trepitjar la resta (es rellegeix just abans de desar)
+// canvia uns camps d'una obra sense trepitjar la resta
 async function patchWork(id, changes) {
-  const fresh = await db.get('works', id);
-  if (!fresh) return null;
-  Object.assign(fresh, changes);
-  // si l'obra té canvis pendents de desar (stickers, checklist...), també hi van
-  if (savePending && savePending.id === id) { Object.assign(savePending, changes); return fresh; }
-  await db.put('works', id, fresh);
-  return fresh;
+  // l'obra oberta i els canvis pendents de desar (etiquetes, checklist...) també els han de tenir
+  if (S.work && S.work.id === id) Object.assign(S.work, changes);
+  if (savePending && savePending.id === id) Object.assign(savePending, changes);
+  return db.update('works', id, (w) => Object.assign(w, changes));
 }
 
 async function setWorkField(w, changes) {
@@ -608,7 +605,7 @@ async function fillMissingTexts(w) {
 
 function setPage(n) {
   S.page = n;
-  if (S.work) { S.work.lastPage = S.view === 'live' ? pdfOf(n) : n; clearTimeout(S._lp); S._lp = setTimeout(() => db.put('works', S.work.id, S.work), 600); }
+  if (S.work) { S.work.lastPage = S.view === 'live' ? pdfOf(n) : n; clearTimeout(S._lp); S._lp = setTimeout(() => { if (S.work) db.put('works', S.work.id, S.work); }, 600); }
 }
 
 function cuesOn(n) { return S.work.cues.filter((c) => c.page === n).sort((a, b) => a.y - b.y); }
@@ -897,6 +894,7 @@ function openCueEditor(id) {
   // efectes: fum o pirotècnia (tornar-lo a tocar el treu)
   if (fx) acts.replaceChildren(...Object.entries(FX_KINDS).map(([k, name]) => el('button', { class: c.kind === k ? 'on' : '', onclick: () => { pushUndo(); if (c.kind === k) delete c.kind; else c.kind = k; saveWork(); openCueEditor(id); } }, name)));
   if (act) acts.replaceChildren(...ACTIONS.map((a) => el('button', { class: a === c.num ? 'on' : '', onclick: () => { pushUndo(); c.num = a; saveWork(); openCueEditor(id); } }, a)));
+  if (isIntervalAction(c)) acts.append(el('label', { class: 'ce-min' }, 'Dura', el('input', { class: 'inp', type: 'number', min: 1, max: 120, value: c.min || S.prefs.intervalMin || 15, onchange: (e) => { pushUndo(); c.min = Math.max(1, Math.min(120, +e.target.value || 15)); e.target.value = c.min; saveWork(); } }), 'minuts'));
   renderWordPicker(c);
   updateRef();
   decorateEdit(editSheet, S.page);
@@ -1100,6 +1098,7 @@ function onLivePage(n, how) {
       S.live.pred = null; S.live.vpos = -1; S.live.wantPage = 0;
       setTrack('search', `Buscant a la pàg. ${pdfOf(n)}`);
       placeCues(n, f.pos < back);
+      clockOnPlace(n);
       refreshCueStates(false);
     }
     if (hub.role === 'follower' && S.remote && remoteSheet() !== n) { S.live.following = false; updateBanner(); }
@@ -1222,7 +1221,7 @@ function renderClock() {
     if (st == null) { k = 'INICI'; v = '--:--'; }
     else { const d = st - Date.now(); over = d < 0; k = over ? 'RETARD' : 'INICI EN'; v = (over ? '+' : '') + fmtDur(d); }
   } else if (c.ph === 'act') { k = `${ORD[c.act] || c.act + 'è'} ACTE`; v = fmtDur(Date.now() - c.t0); }
-  else if (c.ph === 'int') { const d = c.t0 + (S.prefs.intervalMin || 15) * 60e3 - Date.now(); over = d < 0; k = 'ENTREACTE'; v = (over ? '+' : '') + fmtDur(d); }
+  else if (c.ph === 'int') { const d = c.t0 + (c.min || S.prefs.intervalMin || 15) * 60e3 - Date.now(); over = d < 0; k = 'ENTREACTE'; v = (over ? '+' : '') + fmtDur(d); }
   btn.dataset.ph = c.ph; btn.classList.toggle('over', over);
   $('#lc-k').textContent = k; $('#lc-v').textContent = v;
 }
@@ -1230,24 +1229,75 @@ function applyLook() {
   setPaper(S.prefs.paper || 'blanc');
   const v = $('#v-live'); v.classList.remove('ck-a', 'ck-b', 'ck-c'); v.classList.add('ck-' + (S.prefs.clockStyle || 'b')); v.dataset.paper = S.prefs.paper || 'blanc';
 }
-// el seguiment avisa: ha sentit text de l'obra / ha arribat a l'entreacte
-function clockOnAccept() {
-  const c = showClock();
-  if (c.ph === 'pre') setClock('act', 1);
-  else if (c.ph === 'int') setClock('act', (c.act || 1) + 1);
+// ---- actes i mitges parts ----
+// L'acte surt de la POSICIÓ al guió (quantes mitges parts hem deixat enrere), no d'un comptador:
+// així és igual si es repeteix una escena, es comença pel 2n acte o es fan dues passades el mateix dia.
+// Mitges parts: les etiquetes «MITJA PART»; si no n'hi ha cap, les que el guió porta escrites.
+function intervals() {
+  const L = S.live.anchors || [], st = L.filter((a) => isIntervalAction(a.cue)).map((a) => ({ idx: a.idx, cue: a.cue }));
+  if (st.length) return st;
+  const I = S.live.index;
+  if (!I) return [];
+  if (!I.written) I.written = I.tokens.reduce((o, t, i) => (t.interval ? [...o, { idx: i, cue: null }] : o), []);
+  return I.written;
 }
+const actAt = (pos, L = intervals()) => 1 + L.filter((n) => n.idx < pos).length;
+function startInterval(k, n, o = {}) {
+  const c = showClock();
+  c.prev = { act: c.act, t0: c.t0 };
+  c.ph = 'int'; c.act = k + 1; c.k = k; c.early = !!o.early; c.from = S.live.follower ? S.live.follower.pos : -1;
+  c.min = (n && n.cue && +n.cue.min) || 0;
+  c.t0 = o.t0 || Date.now(); c.at = Date.now();
+  savePrefs(); renderClock();
+}
+// s'ha confirmat text del guió
+function clockOnAccept() {
+  const c = showClock(), f = S.live.follower, pos = f.pos, L = intervals();
+  if (c.ph === 'int') {
+    const n = L[c.k];
+    if (n && pos <= n.idx) {
+      if (n.idx - pos > 60) setClock('act', actAt(pos, L));          // han tornat enrere: repeteixen l'acte
+      else if (c.early && pos < n.idx) { S.live.fired.delete(n.cue && n.cue.id); c.ph = 'act'; c.act = c.prev.act; c.t0 = c.prev.t0; savePrefs(); renderClock(); }  // era una pausa, encara no la mitja part
+      return;
+    }
+    // la cua de l'acte (etiqueta una mica massa amunt) no és el 2n acte: durant el primer minut han de passar unes quantes paraules
+    const past = pos - (n ? n.idx : c.from);
+    if (past > 0 && (Date.now() - c.t0 > 60e3 || past >= 25)) setClock('act', L.length ? actAt(pos, L) : (c.act || 1) + 1);
+    return;
+  }
+  const k = L.findIndex((n) => pos >= n.idx && pos <= n.idx + 3), at = actAt(pos, L);
+  // acabem d'arribar a la mitja part (i no és que n'estiguem sortint)
+  if (k >= 0 && (c.ph === 'pre' ? pos === L[k].idx : c.act === k + 1)) { startInterval(k, L[k]); return; }
+  if (c.ph === 'pre') setClock('act', at);
+  else if (L.length && at !== c.act) setClock('act', at);
+}
+// cada segon: els aplaudiments o la música poden tapar les últimes paraules de l'acte
 function clockOnWait() {
   const c = showClock(), f = S.live.follower;
-  if (f) f.idleWait();
-  if (c.ph === 'act' && f && f.wait && f.wait.kind === 'blank' && Date.now() - S.live.lastAccept > 8000) setClock('int');
+  if (!f) return;
+  f.idleWait();
+  if (c.ph !== 'act' || S.live.paused || !S.live.lastAccept || (f.hintUntil && Date.now() < f.hintUntil)) return;
+  const L = intervals(), k = L.findIndex((n) => n.idx >= f.pos), n = L[k];
+  if (!n || c.act !== k + 1) return;
+  const left = n.idx - f.pos, quiet = Date.now() - S.live.lastAccept;
+  // l'acte acaba amb una cançó que no s'entén: donem el temps de cantar el text que falta i una mica més
+  const song = left > 25 && left <= 400 && quiet > 45e3 + left * 1200;
+  if (!(quiet > 2500 && left <= 2) && !(quiet > 6000 && left <= 8) && !(quiet > 20000 && left <= 25) && !song) return;
+  startInterval(k, n, { early: left > 0, t0: S.live.lastAccept + (song ? left * 700 : 0) });
+  if (n.cue && !S.live.fired.has(n.cue.id)) { S.live.fired.add(n.cue.id); if (!song && S.prefs.visible.includes(n.cue.type)) { S.live.nowCue = n.cue; S.live.nowAt = Date.now(); flashGo(n.cue); } refreshCueStates(false); }
+}
+// tornem a començar des del principi: el rellotge d'una passada anterior ja no val
+function clockOnPlace(n) {
+  const c = showClock();
+  if (n === 1 && c.ph === 'act' && (c.act > 1 || Date.now() - c.t0 > 10 * 60e3) && Date.now() - S.live.lastAccept > 8000) setClock('pre', 1);
 }
 function paperUi() { document.querySelectorAll('#lc-paper button').forEach((b) => b.classList.toggle('on', b.dataset.p === (S.prefs.paper || 'blanc'))); }
 function openClockMenu() {
   paperUi();
   const c = showClock();
   $('#lc-start').value = S.prefs.showStart || '';
-  $('#lc-int').value = S.prefs.intervalMin || 15;
-  $('#lc-state').textContent = c.ph === 'pre' ? 'Compte enrere fins a l’inici. Passa sol a «1r ACTE» quan sent el text de l’obra.' : c.ph === 'act' ? 'Comptant el temps de l’acte. L’entreacte comença sol en arribar a «FI DE L’ACTE» o a una pàgina en blanc.' : 'Entreacte. Passa sol a l’acte següent quan torna a sentir text.';
+  $('#lc-int').value = (c.ph === 'int' && c.min) || S.prefs.intervalMin || 15;
+  $('#lc-state').textContent = c.ph === 'pre' ? 'Compte enrere fins a l’inici. Passa sol a «1r ACTE» quan sent el text de l’obra.' : c.ph === 'act' ? 'Comptant el temps de l’acte. L’entreacte comença sol en arribar a l’etiqueta MITJA PART (o a «ENTREACTE» o «FI DE L’ACTE» si ho diu el guió).' : 'Entreacte. Passa sol a l’acte següent quan torna a sentir text.';
   $('#lc-act').textContent = c.ph === 'act' ? `Torna a començar el ${ORD[c.act] || c.act} acte` : c.ph === 'int' ? `Comença el ${ORD[(c.act || 1) + 1] || ''} acte ara` : 'Comença la funció ara';
   $('#lc-listen').textContent = S.live.paused ? 'Reprèn l’escolta' : 'Pausa l’escolta';
   $('#dlg-clock').showModal();
@@ -1369,7 +1419,14 @@ function startAuto() {
   // (si a partir d'aquí ja no hi ha text, ens posem al final)
   S.live.follower.setPos(first < 0 ? S.live.index.tokens.length - 1 : first - 1);
   placeCues(S.page, true);
+  // si som a la mitja part (hem sortit i tornat a entrar), ens hi quedem esperant el començament de l'acte següent
+  const ck = showClock(), mid = ck.ph === 'int' ? intervals()[ck.k] : null;
+  if (mid && Math.abs(S.live.index.tokens[mid.idx].page - S.page) <= 1) {
+    S.live.follower.setPos(mid.idx);
+    S.live.fired = new Set(liveAnchors(w).filter((a) => a.idx <= mid.idx).map((a) => a.cue.id));
+  }
   S.live.lastAccept = 0; S.live.lastHeardChange = 0; S.live.lost = false;
+  clockOnPlace(S.page);
   S.live.pred = null; S.live.vpos = -1; S.live.qlabWait = new Map(); S.live.everAccepted = false; S.live.rate = 3; S.live.speakTotal = 0; S.live.speakAtAccept = 0;
   S.live.paused = false; $('#la-pause').classList.remove('on'); $('#la-pause').lastChild.textContent = 'Pausa l’escolta';
   S.live.nowCue = null;
@@ -1662,7 +1719,7 @@ function refreshCueStates(fire, jump = 0) {
   const sure = S.live.track === 'ok' && Date.now() - S.live.lastAccept < 7000;
   const pos = Math.max(f.pos, Math.min(S.live.vpos ?? -1, f.pos + (sure ? 22 : 4)));
   // paraula triada a mà: ha de saltar en sentir-la; la previsió només hi compensa el retard de transcriure (2 paraules)
-  const reach = (a) => (a.cue.at ? Math.min(pos, f.pos + 2) : pos);
+  const reach = (a) => (a.cue.at || isIntervalAction(a.cue) ? Math.min(pos, f.pos + 2) : pos);
   // QLab: només amb la posició confirmada (la prevista només serveix per a la pantalla)
   // (si la confirmació arriba massa tard o amb un salt de text, ja no s'envia: millor no disparar que disparar tard)
   if (fire && S.live.qlabWait && S.live.qlabWait.size) {
@@ -1688,7 +1745,7 @@ function refreshCueStates(fire, jump = 0) {
     if (a.idx <= reach(a)) {
       if (!S.live.fired.has(a.cue.id)) {
         S.live.fired.add(a.cue.id);
-        if (fire && !skipped) goCue(a.cue, a.idx > f.pos, f.pos - a.idx);
+        if (fire && !skipped) goCue(a.cue, a.idx > f.pos);
       }
       states.set(a.cue.id, 'done');
     } else {
@@ -1740,10 +1797,7 @@ function markIntervalActions() {
   for (const a of S.live.anchors) if (isIntervalAction(a.cue) && toks[a.idx]) toks[a.idx].waitAfter = 'blank';
 }
 
-function goCue(c, predicted, late = 0) {
-  // «MITJA PART»: el rellotge passa a l'entreacte (si només és previst, encara falten paraules: ho farà clockOnWait;
-  // i si ja l'hem deixat enrere, la segona part ja ha començat)
-  if (isIntervalAction(c) && !predicted && late <= 3 && showClock().ph === 'act') setClock('int');
+function goCue(c, predicted) {
   const visible = S.prefs.visible.includes(c.type);
   if (visible) {
     S.live.nowCue = c; S.live.nowAt = Date.now();
@@ -1862,9 +1916,15 @@ function bindLiveUi() {
   $('#lc-page').onclick = () => $('#lv-page').click();
   $('#lc-count').onclick = () => openClockMenu();
   $('#lc-start').onchange = (e) => { S.prefs.showStart = e.target.value; savePrefs(); renderClock(); };
-  $('#lc-int').onchange = (e) => { S.prefs.intervalMin = Math.max(1, Math.min(120, +e.target.value || 15)); savePrefs(); renderClock(); };
-  $('#lc-act').onclick = () => { const c = showClock(); setClock('act', c.ph === 'int' ? (c.act || 1) + 1 : c.ph === 'pre' ? 1 : c.act); $('#dlg-clock').close(); };
-  $('#lc-intv').onclick = () => { setClock('int'); $('#dlg-clock').close(); };
+  $('#lc-int').onchange = (e) => { const v = Math.max(1, Math.min(120, +e.target.value || 15)), c = showClock(); if (c.ph === 'int') c.min = v; else S.prefs.intervalMin = v; savePrefs(); renderClock(); };
+  $('#lc-act').onclick = () => {
+    const c = showClock(), f = S.live.follower, L = intervals(), n = c.ph === 'int' ? L[c.k] : null;
+    // comença l'acte següent: el seguiment també se situa just després de la mitja part
+    if (n && f && f.pos < n.idx) { f.setPos(n.idx); S.live.pred = null; S.live.vpos = -1; for (const a of S.live.anchors) if (a.idx <= n.idx) S.live.fired.add(a.cue.id); refreshCueStates(false); }
+    setClock('act', c.ph === 'int' ? (c.act || 1) + 1 : c.ph === 'pre' ? actAt(f ? f.pos : -1) : c.act); $('#dlg-clock').close(); };
+  $('#lc-intv').onclick = () => {
+    const c = showClock(), f = S.live.follower, L = f ? intervals() : [], k = L.length ? Math.min(L.length - 1, actAt(f.pos, L) - 1) : Math.max(0, (c.act || 1) - 1);
+    startInterval(k, L[k]); $('#dlg-clock').close(); };
   $('#lc-reset').onclick = () => { setClock('pre', 1); $('#dlg-clock').close(); };
   $('#lc-listen').onclick = () => { setListenPaused(!S.live.paused); $('#dlg-clock').close(); };
   $('#lc-exit2').onclick = () => { $('#dlg-clock').close(); exitLive(); };
@@ -2550,7 +2610,7 @@ async function init() {
     } catch (e) { toast('No s’ha pogut obrir el PDF'); }
   };
   if (window.RegidorNative) { const n = window.RegidorNative.pendingIncoming(); if (n) window.__regidorIncoming(n); }
-  window.__regidor = { S, hub, qlab, book: () => book, importPdf, openWork, liveGo, onHeard, updateQlBar, redrawLiveCues, saveWork, flushSave };
+  window.__regidor = { S, hub, qlab, book: () => book, importPdf, openWork, liveGo, onHeard, updateQlBar, redrawLiveCues, saveWork, flushSave, patchWork };
 }
 
 init();

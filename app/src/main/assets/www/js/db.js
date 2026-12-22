@@ -29,6 +29,17 @@ export async function put(store, key, value) {
   const d = await open();
   return wrap(d.transaction(store, 'readwrite').objectStore(store).put(value, key));
 }
+// llegeix, canvia i desa en una sola transacció: cap altre desat s'hi pot ficar entremig
+export async function update(store, key, fn) {
+  const d = await open();
+  return new Promise((res, rej) => {
+    const t = d.transaction(store, 'readwrite'), os = t.objectStore(store);
+    let out = null;
+    os.get(key).onsuccess = (e) => { const v = e.target.result; if (v !== undefined) { out = v; fn(v); os.put(v, key); } };
+    t.oncomplete = () => res(out);
+    t.onerror = t.onabort = () => rej(t.error);
+  });
+}
 export async function del(store, key) {
   const d = await open();
   return wrap(d.transaction(store, 'readwrite').objectStore(store).delete(key));
