@@ -315,3 +315,8 @@ dialog.full .dlg{max-height:92vh}
 .lv-next .nx.near{background:#24262C}
 .lv-next .nx-more{flex:none;align-self:center;font-size:12px;font-weight:700;color:#8A8F99;padding:0 4px}
 .lv-next .nx-empty{align-self:center;color:#5E636D;font-size:13px;padding-left:6px}
+
+/* GO simultanis: un sota l'altre */
+#go-flashes{position:fixed;left:0;right:0;top:18%;z-index:30;display:flex;flex-direction:column;align-items:center;gap:10px;pointer-events:none}
+#go-flashes .go-flash{position:static;transform:none;animation-name:flash2}
+@keyframes flash2{0%{opacity:0;transform:scale(.8)}12%{opacity:1;transform:scale(1.04)}20%{transform:scale(1)}75%{opacity:1}100%{opacity:0}}

@@ -43,6 +43,8 @@ public class NativeBridge implements RecognitionListener {
     final WebView web;
     final Handler ui = new Handler(Looper.getMainLooper());
     final ExecutorService io = Executors.newSingleThreadExecutor();
+    // Whisper a part: aturar-lo pot trigar 1,5 s i no pot fer esperar un GO cap a QLab
+    final ExecutorService wio = Executors.newSingleThreadExecutor();
     DatagramSocket udp;
     Thread udpReader;
     WifiManager.MulticastLock mlock;
@@ -347,9 +349,9 @@ public class NativeBridge implements RecognitionListener {
     }
 
     @JavascriptInterface
-    public void whisperStart(final int deviceId, final boolean denoise) {
+    public void whisperStart(final int deviceId, final boolean denoise, final boolean autoGain) {
         if (whisper == null) whisper = new WhisperEngine(act, (t, v) -> { emitW(t, v); return kotlin.Unit.INSTANCE; });
-        io.execute(() -> whisper.start(deviceId, denoise));
+        wio.execute(() -> whisper.start(deviceId, denoise, autoGain));
     }
 
     @JavascriptInterface
@@ -360,7 +362,7 @@ public class NativeBridge implements RecognitionListener {
 
     @JavascriptInterface
     public void whisperStop() {
-        if (whisper != null) io.execute(() -> whisper.stop());
+        if (whisper != null) wio.execute(() -> whisper.stop());
     }
 
     @JavascriptInterface
@@ -368,7 +370,7 @@ public class NativeBridge implements RecognitionListener {
 
     @JavascriptInterface
     public void whisperDelete() {
-        io.execute(() -> {
+        wio.execute(() -> {
             if (whisper != null) whisper.stop();
             WhisperEngine.Companion.release();
             File d = WhisperEngine.Companion.dir(act);
@@ -591,5 +593,6 @@ public class NativeBridge implements RecognitionListener {
         udp = null;
         try { if (mlock != null) mlock.release(); } catch (Exception e) { /* res */ }
         io.shutdownNow();
+        wio.shutdownNow();
     }
 }

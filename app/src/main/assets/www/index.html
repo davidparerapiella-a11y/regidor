@@ -169,6 +169,7 @@
         <select class="inp" id="st-engine"><option value="whisper" id="st-eng-whisper">Whisper (sense connexió, recomanat)</option><option value="google">Google (cal internet)</option><option value="vosk">Vosk (antic, poc precís)</option></select></label>
       <div class="row"><span>Comprova què sent el dispositiu</span><button class="btn sm" id="st-sr-test">Prova el reconeixement</button></div>
       <div class="code" id="st-sr-out" hidden style="font-size:14px;user-select:text;white-space:pre-wrap"></div>
+      <label class="row ql-opt" id="st-gain-row" hidden><span><b>Guany automàtic del micròfon</b><small class="hint" style="display:block">Puja sol el volum quan la veu arriba fluixa (tauleta lluny de l’escena, línia baixa). Recomanat sempre activat.</small></span><span class="sw"><input type="checkbox" id="st-gain"><i></i></span></label>
       <label class="row ql-opt" id="st-denoise-row" hidden><span><b>Neteja la veu (micro d’ambient)</b><small class="hint" style="display:block">Treu el soroll de fons (públic, ventilació, música) abans de reconèixer. Amb la línia de la taula no cal. Si veus que segueix pitjor, desactiva-ho.</small></span><span class="sw"><input type="checkbox" id="st-denoise"><i></i></span></label>
       <label class="row" id="st-vocab-row">Vosk: reconeix només les paraules del guió (recomanat)<input type="checkbox" id="st-vocab"></label>
       <label class="row" id="st-noise-row">Filtre de soroll al micròfon del dispositiu<input type="checkbox" id="st-noise"></label>
@@ -239,7 +240,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.23 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.24 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 

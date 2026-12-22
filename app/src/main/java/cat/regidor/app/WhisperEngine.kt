@@ -60,6 +60,7 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
 
     @Volatile private var running = false
     @Volatile private var denoise = false
+    @Volatile private var autoGain = true
     private var thread: Thread? = null
     private val decoder = Executors.newSingleThreadExecutor()
     private val pending = AtomicInteger(0)
@@ -74,9 +75,10 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
     }
 
     /** denoise: neteja la veu amb GTCRN abans de detectar-la i transcriure-la (per a micros d'ambient) */
-    fun start(deviceId: Int, denoise: Boolean = false) {
+    fun start(deviceId: Int, denoise: Boolean = false, autoGain: Boolean = true) {
         stop()
         this.denoise = denoise
+        this.autoGain = autoGain
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { emit("error", "perm"); return }
         if (!ready(ctx)) { emit("error", "model"); return }
         running = true
@@ -136,7 +138,8 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
             vad = Vad(null, VadModelConfig(
                 sileroVadModelConfig = SileroVadModelConfig(
                     model = File(dir(ctx), VAD).absolutePath,
-                    threshold = 0.45f,
+                    // amb el guany automàtic, 0,3 deixa passar la veu llunyana (el soroll que hi entri, el seguiment el descarta)
+                    threshold = if (autoGain) 0.3f else 0.45f,
                     minSilenceDuration = 0.25f,
                     minSpeechDuration = 0.2f,
                     windowSize = 512,
@@ -168,6 +171,7 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
             var lastPartial = 0
             var lastLevel = 0L
             var wasSpeaking = false
+            var gain = 1f; var lvl = 0.01f
             while (running && session.get() == my) {
                 val got = rec.read(buf, 0, n)
                 if (got <= 0) { Thread.sleep(10); continue }
@@ -178,6 +182,14 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 if (now - lastLevel > 150) {
                     lastLevel = now
                     emit("level", String.format(java.util.Locale.US, "%.2f", minOf(1.0, Math.sqrt(e / got) * 6)))
+                }
+                // guany automàtic: el detector de veu gairebé no sent un senyal fluix (tauleta lluny, línia baixa):
+                // mesurat amb una funció real a −26 dB, passava de detectar un 51 % a un 2 % de la veu
+                if (autoGain) {
+                    val r = Math.sqrt(e / got + 1e-12).toFloat()
+                    lvl = if (r < lvl) maxOf(r, lvl * 0.99f) else lvl + 0.15f * (r - lvl)
+                    gain += 0.05f * ((0.08f / maxOf(lvl, 1e-4f)).coerceIn(0.5f, 30f) - gain)
+                    for (i in 0 until got) f[i] = Math.tanh((f[i] * gain).toDouble()).toFloat()
                 }
                 // micro d'ambient: es neteja la veu (el netejador retorna l'àudio en blocs del seu propi tamany)
                 val clean: FloatArray = if (den != null) {

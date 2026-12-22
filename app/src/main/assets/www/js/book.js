@@ -204,16 +204,19 @@ export class Book {
   }
 
   // Gir automàtic (toc, sincronització, mode automàtic)
+  async settle() { const st = this.state; if (st) await this.finish(st.mode === 'anim' || (st.mode === 'release' && !!st.complete)); }
+
   async turn(dir, how = 'tap') {
-    if (this.state) {
-      // un gir en marxa: el completem a l'instant
-      await this.finish(this.state.mode === 'anim' ? true : false);
-    }
+    // l'automàtic i tu passeu la mateixa pàgina alhora: és un sol gir
+    if ((how === 'tap' || how === 'key') && this.lastAuto && this.lastAuto.dir === dir && performance.now() - this.lastAuto.t < 1200) return false;
+    // un gir en marxa: el completem a l'instant
+    await this.settle();
     let ok = false;
     try { ok = await this.begin(dir, 'bottom'); } catch (e) { this.state = null; this.setTurning(false); console.warn('gir', e); return false; }
     if (!ok || !this.state) return false;
     this.state.mode = 'anim';
     this.state.how = how;
+    this.lastAuto = how === 'auto' || how === 'sync' ? { dir, t: performance.now() } : null;
     if (dir > 0) await this.animate(null, null, 720, true, 0, 1);
     else await this.animate(null, null, 720, true, 1, 0);
     if (this.state && this.state.mode === 'anim') await this.finish(true);
@@ -263,7 +266,7 @@ export class Book {
       if (dx < 0 && q.sx > this.W * 0.35) dir = 1;
       else if (dx > 0 && q.sx < this.W * 0.65) dir = -1;
       if (!dir) return;
-      if (this.state) await this.finish(this.state.mode === 'anim');
+      await this.settle();
       q.starting = true;
       const corner = dir > 0 && q.sy < this.H * 0.45 ? 'top' : 'bottom';
       const ok = await this.begin(dir, corner);
@@ -307,7 +310,7 @@ export class Book {
       if (st.dir > 0) complete = !cancelled && (t > 0.3 || q.vx < -0.45);
       else complete = !cancelled && (t < 0.7 || q.vx > 0.45);
       const target = st.dir > 0 ? (complete ? { x: -W, y: st.O.y } : st.O) : (complete ? st.O : { x: -W, y: st.O.y });
-      st.mode = 'release';
+      st.mode = 'release'; st.complete = complete;
       const remain = Math.hypot(target.x - P.x, target.y - P.y) / (2 * W);
       await this.animate(P, target, 180 + 420 * remain, false);
       if (this.state === st) await this.finish(complete);

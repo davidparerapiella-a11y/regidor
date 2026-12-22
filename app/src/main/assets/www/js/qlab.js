@@ -72,7 +72,14 @@ export class QLab extends EventTarget {
     // respostes de QLab quan l'enviament és directe per UDP (APK)
     this.info = new Map();   // número de cue → { name, notes } tal com els té QLab
     window.__regidorOsc = (b64) => { try { this.onReply(oscParse(fromB64(b64).buffer)); } catch (e) { /* res */ } };
-    window.__regidorOscError = (msg) => this.setStatus('error', msg);
+    window.__regidorOscError = (msg) => {
+      this.setStatus('error', msg);
+      // un GO o un Panic que no ha sortit de la tauleta: cal dir-ho
+      if (this.lastCmd && Date.now() - this.lastCmd.t < 2000) { const address = this.lastCmd.address; this.lastCmd = null; this.dispatchEvent(new CustomEvent('senderror', { detail: { address, msg } })); }
+      // per UDP no hi ha connexió a refer: un tall de Wi-Fi no ens pot deixar en «error» per sempre
+      clearTimeout(this.errT);
+      this.errT = setTimeout(() => { if (this.status === 'error' && this.cfg.enabled && this.cfg.host) this.setStatus('connected', 'udp'); }, 3000);
+    };
   }
 
   configure(cfg) {
@@ -184,6 +191,7 @@ export class QLab extends EventTarget {
       this.ws.send(oscMessage(address, args));
     }
     if (!quiet) {
+      this.lastCmd = { address, t: Date.now() };
       this.log.unshift({ t: new Date(), address });
       this.log = this.log.slice(0, 30);
       this.dispatchEvent(new CustomEvent('sent', { detail: { address } }));

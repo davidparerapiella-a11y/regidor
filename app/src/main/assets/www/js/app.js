@@ -75,7 +75,7 @@ let saveTimer, savePending = null;
 function flushSave() {
   clearTimeout(saveTimer);
   const w = savePending; savePending = null;
-  if (w) return db.put('works', w.id, w);
+  if (w) return db.put('works', w.id, w).catch((e) => { toast('⚠ No s’han pogut desar els canvis: ' + (e && e.message ? e.message : e), 6000, true); });
 }
 function saveWork(w = S.work, { broadcast = true } = {}) {
   if (!w) return;
@@ -100,6 +100,7 @@ function sortWorks(list) {
 }
 
 async function loadWorks() {
+  await flushSave();   // si no, la biblioteca (i les còpies que se'n fan) tindrien una versió vella
   const all = await db.all('works');
   // obres antigues sense ordre: les ordenem per data, la més recent a dalt
   if (all.some((w) => w.order === undefined)) {
@@ -365,6 +366,10 @@ function workMenu(w) {
   $('#wk-delete').onclick = async () => {
     close();
     if (!confirm(`Esborrar «${w.title}» i tots els seus stickers d’aquest dispositiu? No es pot desfer.`)) return;
+    // els canvis pendents d'aquesta obra ja no s'han de desar (la tornarien a crear)
+    if (savePending && savePending.id === w.id) { clearTimeout(saveTimer); savePending = null; }
+    if (S.work && S.work.id === w.id) S.work = null;
+    for (const k of [...ready.keys()]) if (k.startsWith(w.id + ':')) ready.delete(k);
     await closeDoc(w.id);
     await db.del('works', w.id); await db.del('pdfs', w.id); await db.delPrefix('texts', w.id + ':');
     loadWorks();
@@ -372,7 +377,7 @@ function workMenu(w) {
   d.showModal();
 }
 
-function safeName(t) { return (t || 'guio').replace(/[^\w\- ]+/g, '').trim() || 'guio'; }
+function safeName(t) { return (t || 'guio').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w\- ]+/g, '').trim() || 'guio'; }
 
 function downloadBlob(name, blob) {
   const a = el('a', { href: URL.createObjectURL(blob), download: name });
@@ -398,7 +403,7 @@ async function exportBackup(w) {
   try {
     const { zipSync, strToU8 } = await import('../lib/fflate.mjs');
     const pdf = await getPdfBytes(w.id);
-    const meta = { app: 'regidor', v: 1, title: w.title, hash: w.hash, pages: w.pages, cues: w.cues, pinned: !!w.pinned };
+    const meta = { app: 'regidor', v: 1, title: w.title, hash: w.hash, pages: w.pages, cues: w.cues, pinned: !!w.pinned, checklist: w.checklist || null };
     const zip = zipSync({ 'guio.pdf': [pdf, { level: 0 }], 'regidor.json': strToU8(JSON.stringify(meta)) });
     const fname = `${safeName(w.title)}.regidor`;
     if (window.RegidorNative && window.RegidorNative.saveBinary) { window.RegidorNative.saveBinary(fname, bytesToB64(zip)); return; }
@@ -435,11 +440,12 @@ async function importAny(file) {
     const existing = S.works.find((x) => x.hash === hash);
     if (existing) {
       if (!confirm(`«${existing.title}» ja és a la biblioteca. Vols substituir els seus stickers pels de la còpia (${(meta.cues || []).length})?`)) return existing;
-      await setWorkField(existing, { cues: meta.cues || [], updatedAt: Date.now() });
+      const ck = meta.checklist && !((existing.checklist || {}).pre || []).length && !((existing.checklist || {}).int || []).length ? { checklist: meta.checklist } : {};
+      await setWorkField(existing, { cues: meta.cues || [], ...ck, updatedAt: Date.now() });
       renderLib(); toast('Stickers actualitzats');
       return existing;
     }
-    const w = await importPdf(pdfFile, { title: meta.title, cues: meta.cues || [] });
+    const w = await importPdf(pdfFile, { title: meta.title, cues: meta.cues || [], checklist: meta.checklist });
     if (w && meta.pinned) await togglePinned(w);
     return w;
   } catch (e) { toast('No s’ha pogut obrir la còpia: ' + e.message); return null; }
@@ -461,6 +467,7 @@ async function importPdf(file, meta = null) {
     kind: 'text', textVer: TEXT_VERSION, textPages: 0, cues: meta && meta.cues ? meta.cues : [], lastPage: 1, createdAt: Date.now(), updatedAt: Date.now(),
     order: Math.min(0, ...S.works.filter((x) => !x.pinned).map((x) => x.order ?? 0)) - 1,
   };
+  if (meta && meta.checklist) w.checklist = meta.checklist;
   await db.put('pdfs', id, new Blob([bytes], { type: 'application/pdf' }));
   // text incrustat: pàgina a pàgina (la portada o el repartiment tenen poc text i no han de decidir res)
   let withText = 0;
@@ -728,7 +735,7 @@ function buildPalette() {
     let ghost = null;
     const move = (ev) => {
       if (!ghost && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 8) {
-        ghost = el('div', { class: 'stk ghost-stk', style: `--c:${CUE_TYPES[type].color};--r:-3deg` }, el('span', { class: 'go' }, 'GO'), el('span', {}, `${type} ${nextNum(type)}`));
+        ghost = el('div', { class: 'stk ghost-stk', style: `--c:${CUE_TYPES[type].color};--r:-3deg` }, el('span', { class: 'go' }, 'GO'), el('span', {}, cueLabel({ type, num: nextNum(type) })));
         document.body.append(ghost);
       }
       if (ghost) { ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px'; }
@@ -982,7 +989,7 @@ function enterLive() {
   if (S.prefs.qlab.enabled) qlab.subscribe();
   S.live.following = true;
   S.live.states = new Map();
-  S.live.nextKey = null;
+  S.live.nextKey = null; S.live.prevPage = null;
   // salts de text: S.page passa a ser la «full» en ordre de lectura
   S.live.sheets = null;
   const pdfPage = S.page;
@@ -1017,6 +1024,7 @@ function setVolumeKeys(on) {
 window.__regidorKey = (k) => { if (S.view === 'live' && book && !document.querySelector('dialog[open]')) book.turn(k === 'next' ? 1 : -1, 'key'); };
 
 function layoutLive() {
+  if (S.view !== 'live' || !S.work) return;
   const { W, H } = fit($('#lv-stage'), pdfOf(S.page));
   book.layout(W, H);
   book.showPage(S.page);
@@ -1049,19 +1057,25 @@ function onLivePage(n, how) {
   S.live.prevPage = n;
   if (how === 'tap' || how === 'drag' || how === 'key') {
     // l'usuari mana: el seguiment automàtic es recol·loca a l'inici de la pàgina
-    if (S.live.follower) {
+    const f = S.live.follower, cur = f && S.live.index.tokens[f.pos];
+    // si ja sabem segur que som en aquesta pàgina, passar-la a mà no ha de fer perdre la línia
+    const known = cur && cur.page === n && !f.wait && Date.now() - S.live.lastAccept < 8000;
+    if (f && !known) {
+      const back = f.pos;
       // l'usuari ajuda: busquem primer en aquesta pàgina, sense sortir de l'automàtic
       S.live.follower.hintPage(n);
       S.live.pred = null; S.live.vpos = -1; S.live.wantPage = 0;
       setTrack('search', `Buscant a la pàg. ${pdfOf(n)}`);
+      placeCues(n, f.pos < back);
       refreshCueStates(false);
     }
-    if (hub.role === 'follower' && S.remote && S.remote.page !== n) { S.live.following = false; updateBanner(); }
+    if (hub.role === 'follower' && S.remote && remoteSheet() !== n) { S.live.following = false; updateBanner(); }
   }
   broadcastState();
 }
 
 async function liveGo(n, how = 'jump') {
+  if (book.busy) await book.settle();   // un gir a mig fer: primer l'acabem (si no, en passaríem dues)
   if (n < 1 || n > liveCount() || n === S.page) return;
   if (Math.abs(n - S.page) === 1) await book.turn(n > S.page ? 1 : -1, how);
   else { await book.showPage(n); onLivePage(n, how); }
@@ -1187,6 +1201,7 @@ function clockOnAccept() {
 }
 function clockOnWait() {
   const c = showClock(), f = S.live.follower;
+  if (f) f.idleWait();
   if (c.ph === 'act' && f && f.wait && f.wait.kind === 'blank' && Date.now() - S.live.lastAccept > 8000) setClock('int');
 }
 function openClockMenu() {
@@ -1204,7 +1219,7 @@ function tickClock() {
   const s = Math.floor((Date.now() - S.live.start) / 1000);
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   $('#lv-clock').textContent = (h ? h + ':' + String(m).padStart(2, '0') : String(m).padStart(2, '0')) + ':' + String(x).padStart(2, '0');
-  if (S.live.mode === 'auto') { updateTrack(); watchdog(); clockOnWait(); }
+  if (S.live.mode === 'auto') { updateTrack(); watchdog(); checkMic(); clockOnWait(); }
 }
 
 // Pantalla sempre encesa mentre l'app és oberta (cap bloqueig ni apagada)
@@ -1264,8 +1279,11 @@ function longPressSticker(target) {
 }
 
 function flashGo(c) {
+  // (dins una columna: dos o tres GO alhora s'han de veure tots)
+  let box = $('#go-flashes');
+  if (!box) { box = el('div', { id: 'go-flashes' }); document.body.append(box); }
   const f = el('div', { class: 'go-flash', style: `background:${CUE_TYPES[c.type].color}` }, 'GO ' + cueLabel(c));
-  document.body.append(f);
+  box.append(f);
   setTimeout(() => f.remove(), 1700);
 }
 
@@ -1305,9 +1323,9 @@ function startAuto() {
   S.live.follower = new Follower(S.live.index, S.prefs.tolerance);
   S.live.vocab = null;
   const first = S.live.index.tokens.findIndex((t) => t.page >= S.page);
-  S.live.follower.setPos(first - 1);
-  S.live.anchors = liveAnchors(w);
-  S.live.fired = new Set(S.live.anchors.filter((a) => a.idx <= S.live.follower.pos).map((a) => a.cue.id));
+  // (si a partir d'aquí ja no hi ha text, ens posem al final)
+  S.live.follower.setPos(first < 0 ? S.live.index.tokens.length - 1 : first - 1);
+  placeCues(S.page, true);
   S.live.lastAccept = 0; S.live.lastHeardChange = 0; S.live.lost = false;
   S.live.pred = null; S.live.vpos = -1; S.live.qlabWait = new Map(); S.live.everAccepted = false; S.live.rate = 3; S.live.speakTotal = 0; S.live.speakAtAccept = 0;
   S.live.paused = false; $('#la-pause').classList.remove('on'); $('#la-pause').lastChild.textContent = 'Pausa l’escolta';
@@ -1348,7 +1366,8 @@ function startEngine() {
       return;
     }
     engine = new WhisperEngine(onWords, onStatus, levelDot);
-    engine.start(S.prefs.nativeMic, !!S.prefs.denoise);
+    S.live.micId = nativeMicId(true);
+    engine.start(S.live.micId, !!S.prefs.denoise, S.prefs.autoGain !== false);
   } else if (S.prefs.engine === 'vosk') {
     hasModel().then((ok) => {
       if (!ok) { toast('Falta el model de català de Vosk. Carrega’l a Configuració.', 4500); setListen('lost', 'Falta el model'); return; }
@@ -1363,6 +1382,32 @@ function startEngine() {
     engine = new WebSpeechEngine(onWords, onStatus);
     engine.start();
   }
+}
+
+// Android dona un número nou a la línia USB cada cop que s'endolla: la busquem pel nom
+const micBase = (n) => String(n || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+function nativeInputs() { try { return JSON.parse(window.RegidorNative.audioInputs()) || []; } catch (e) { return []; } }
+function nativeMicId(warn) {
+  const want = S.prefs.nativeMic, name = S.prefs.nativeMicName;
+  if (!want) return '';
+  const list = nativeInputs();
+  const byId = list.find((d) => String(d.id) === String(want) && (!name || micBase(d.name) === name));
+  const d = byId || (name && list.find((x) => micBase(x.name) === name));
+  if (d) {
+    if (String(d.id) !== String(want) || !name) { S.prefs.nativeMic = String(d.id); S.prefs.nativeMicName = micBase(d.name); savePrefs(); }
+    return String(d.id);
+  }
+  if (warn) toast(`⚠ «${name || 'L’entrada triada'}» no està connectada: escolto amb el micròfon del dispositiu.`, 6000, true);
+  return '';
+}
+// durant la funció: si la línia es desendolla o torna, canviem d'entrada sols
+let micTick = 0;
+function checkMic() {
+  if (!S.prefs.nativeMic || !engine || !(engine instanceof WhisperEngine) || ++micTick % 5) return;
+  const id = nativeMicId(false);
+  if (id === S.live.micId) return;
+  try { engine.stop(); } catch (e) { /* res */ }
+  engine = null; startEngine();
 }
 
 // Si el micròfon o el reconeixedor es queden penjats, els tornem a engegar sense sortir de l'automàtic
@@ -1444,7 +1489,7 @@ function onHeard(words, raw, burst) {
   const now = Date.now();
   if (!burst) pendingWords = words;
   if (!burst && now - lastMatch < 180) { clearTimeout(onHeard.t); onHeard.t = setTimeout(() => onHeard(pendingWords, S.live.lastRaw), 200); return; }
-  lastMatch = now;
+  if (!burst) lastMatch = now;   // (les finestres d'una mateixa frase no han d'endarrerir la darrera)
   const f = S.live.follower;
   if (!f) return;
   const res = f.match(words, !!burst);
@@ -1457,7 +1502,7 @@ function onHeard(words, raw, burst) {
     if (res.progressed) {
       S.live.lastJump = res.jump;
       S.live.lastFirm = res.hits >= 4;
-      if (res.global && S.live.track !== 'ok') toast(`Trobat a la pàgina ${S.live.index.tokens[res.idx].page}`, 1500);
+      if (res.global && S.live.track !== 'ok') toast(`Trobat a la pàgina ${pdfOf(S.live.index.tokens[res.idx].page)}`, 1500);
       S.live.lastAccept = now; S.live.everAccepted = true;
       clockOnAccept();
       setTrack('ok');
@@ -1598,7 +1643,7 @@ function refreshCueStates(fire, jump = 0) {
     if (a.idx <= pos) {
       if (!S.live.fired.has(a.cue.id)) {
         S.live.fired.add(a.cue.id);
-        if (fire && !skipped) goCue(a.cue, a.idx > f.pos);
+        if (fire && !skipped) goCue(a.cue, a.idx > f.pos, f.pos - a.idx);
       }
       states.set(a.cue.id, 'done');
     } else {
@@ -1619,7 +1664,7 @@ function refreshCueStates(fire, jump = 0) {
     sb.replaceChildren(el('span', { style: `color:${CUE_TYPES[standby.cue.type].color}` }, cueLabel(standby.cue)));
     sbd.textContent = (left <= S.prefs.standbyWords ? `en ${left} paraules` : `pàg. ${standby.cue.page}`) + (standby.cue.desc ? ' · ' + standby.cue.desc : '') + (after ? ` · després ${cueLabel(after.cue)}` : '');
   } else { sb.textContent = '—'; sbd.textContent = ''; }
-  renderNext(S.live.anchors.filter((a) => a.idx > pos && S.prefs.visible.includes(a.cue.type)), pos);
+  renderNext(S.live.anchors.filter((a) => a.idx > pos && !S.live.fired.has(a.cue.id) && S.prefs.visible.includes(a.cue.type)), pos);
   const nc = $('#la-now');
   const active = S.live.nowCue && Date.now() - S.live.nowAt < 6000;
   nc.classList.toggle('go', !!active);
@@ -1634,6 +1679,15 @@ function liveAnchors(w) {
   S.live.anchors = a; markIntervalActions();
   return a;
 }
+// Ens col·loquem a la full n (en començar, o quan l'usuari passa la pàgina): quins cues ja han passat?
+function placeCues(n, back) {
+  const pos = S.live.follower.pos, was = S.live.fired;
+  const A = liveAnchors(S.work);
+  // un cue en una acotació de dalt de tot «entra» amb l'última paraula de la pàgina anterior: si comencem aquí, encara ha de venir
+  for (const a of A) if (a.idx <= pos && cueSheet(a.cue) === n && !isIntervalAction(a.cue) && (back || !was.has(a.cue.id))) a.idx = pos + 1;
+  A.sort((x, y) => x.idx - y.idx);
+  S.live.fired = new Set(A.filter((a) => a.idx <= pos || (!back && was.has(a.cue.id))).map((a) => a.cue.id));
+}
 // una etiqueta «MITJA PART» fa que, en arribar-hi, el seguiment esperi (com en un entreacte del guió)
 function markIntervalActions() {
   const toks = S.live.index && S.live.index.tokens;
@@ -1641,9 +1695,10 @@ function markIntervalActions() {
   for (const a of S.live.anchors) if (isIntervalAction(a.cue) && toks[a.idx]) toks[a.idx].waitAfter = 'blank';
 }
 
-function goCue(c, predicted) {
-  // «MITJA PART»: el rellotge passa a l'entreacte
-  if (isIntervalAction(c) && showClock().ph === 'act') setClock('int');
+function goCue(c, predicted, late = 0) {
+  // «MITJA PART»: el rellotge passa a l'entreacte (si només és previst, encara falten paraules: ho farà clockOnWait;
+  // i si ja l'hem deixat enrere, la segona part ja ha començat)
+  if (isIntervalAction(c) && !predicted && late <= 3 && showClock().ph === 'act') setClock('int');
   const visible = S.prefs.visible.includes(c.type);
   if (visible) {
     S.live.nowCue = c; S.live.nowAt = Date.now();
@@ -1729,7 +1784,7 @@ function updateQlBar() {
     for (const q of L.slice(i, i + 3)) qlab.query(qlab.cueNumberFor(q));
   }
   $('#ql-auto-badge').hidden = !(S.prefs.qlab.fireOnAuto && S.live.mode === 'auto');
-  const can = !!S.prefs.qlab.goEnabled && conn;
+  const can = !!S.prefs.qlab.goEnabled && (conn || isNative());   // per UDP no hi ha connexió: sempre es pot provar
   $('#ql-go').disabled = !can || !c;
   $('#ql-panic').disabled = !can;
 }
@@ -1770,7 +1825,7 @@ function bindLiveUi() {
   $('#lc-exit2').onclick = () => { $('#dlg-clock').close(); exitLive(); };
   $('#lc-check').onclick = () => { $('#dlg-clock').close(); openChecklist(S.work.id, showClock().ph === 'int' ? 'int' : 'pre'); };
   $('#lv-sync').onclick = () => {
-    if (hub.role === 'follower' && !S.live.following) { S.live.following = true; updateBanner(); if (S.remote && S.remote.hash === S.work.hash) liveGo(S.remote.page, 'sync'); updateLiveHeader(); }
+    if (hub.role === 'follower' && !S.live.following) { S.live.following = true; updateBanner(); if (S.remote && S.remote.hash === S.work.hash) liveGo(remoteSheet(), 'sync'); updateLiveHeader(); }
     else openSync();
   };
   $('#lv-qlab').onclick = () => {
@@ -1779,11 +1834,13 @@ function bindLiveUi() {
     for (const c of qlList()) qlab.query(qlab.cueNumberFor(c), true);
     toast('Llegint noms i notes de QLab…', 1500);
   };
-  $('#ql-go').onclick = qlGo;
+  // (sense focus: si no, l'espai o l'Enter del pedal hi tornarien a clicar)
+  $('#ql-go').onclick = () => { qlGo(); $('#ql-go').blur(); };
   // barra d'espai / pedal Bluetooth = GO (com a QLab)
   document.addEventListener('keydown', (e) => {
-    if (S.view !== 'live' || e.repeat || e.target.closest('input,textarea,select,dialog')) return;
-    if (e.code === 'Space' && S.prefs.qlab.enabled && S.prefs.qlab.goEnabled) { e.preventDefault(); qlGo(); }
+    if (S.view !== 'live' || e.target.closest('input,textarea,select,dialog')) return;
+    // (mantinguda: ni un altre GO ni un clic al botó que tingui el focus)
+    if (e.code === 'Space' && S.prefs.qlab.enabled && S.prefs.qlab.goEnabled) { e.preventDefault(); if (!e.repeat) qlGo(); }
   });
   $('#ql-panic').onclick = qlPanic;
   qlab.addEventListener('info', () => { updateQlBar(); redrawLiveCues(); });
@@ -1811,8 +1868,10 @@ function bindLiveUi() {
     if (c && String(qlab.cueNumberFor(c)) === e.detail.number) { qlFired(c); flashGo(c); }
   });
   qlab.addEventListener('status', () => updateQlBar());
+  qlab.addEventListener('senderror', (e) => { if (S.view === 'live') toast(`⚠ ${e.detail.address} no ha sortit: la tauleta no té xarxa cap a QLab.`, 5000, true); });
   window.addEventListener('keydown', (e) => {
     if (S.view !== 'live' || e.target.closest('input,textarea,select') || document.querySelector('dialog[open]')) return;
+    if (e.repeat && ['ArrowRight', 'PageDown', 'ArrowDown', ' ', 'Enter', 'ArrowLeft', 'PageUp', 'ArrowUp', 'Backspace'].includes(e.key)) { e.preventDefault(); return; }   // pedal mantingut
     const spaceIsGo = e.key === ' ' && S.prefs.qlab.enabled && S.prefs.qlab.goEnabled;
     if (!spaceIsGo && ['ArrowRight', 'PageDown', 'ArrowDown', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); book.turn(1, 'key'); }
     if (['ArrowLeft', 'PageUp', 'ArrowUp', 'Backspace'].includes(e.key)) { e.preventDefault(); book.turn(-1, 'key'); }
@@ -1917,6 +1976,11 @@ function broadcastState() {
   hub.broadcast({ type: 'state', hash: S.work.hash, title: S.work.title, page: S.view === 'live' ? pdfOf(S.page) : S.page, sheet: S.view === 'live' ? S.page : 0, following: S.live.following, live: S.view === 'live' });
 }
 
+// full on és el principal (si no tenim els mateixos salts, la busquem per la pàgina del PDF)
+function remoteSheet(r = S.remote) {
+  return r.sheet && r.sheet <= liveCount() && pdfOf(r.sheet) === r.page ? r.sheet : sheetOf(r.page);
+}
+
 function updateBanner() {
   const b = $('#lv-banner');
   if (hub.role !== 'follower' || !S.remote || S.view !== 'live') { b.hidden = true; return; }
@@ -1925,7 +1989,7 @@ function updateBanner() {
     b.replaceChildren(`El principal és a «${S.remote.title}», pàg. ${S.remote.page}.`, el('button', { class: 'btn sm', onclick: () => followRemote() }, 'Obre-ho'));
   } else if (!S.live.following) {
     b.hidden = false;
-    b.replaceChildren(`Navegant lliure. El principal és a la pàg. ${S.remote.page}.`, el('button', { class: 'btn sm', onclick: () => { S.live.following = true; liveGo(S.remote.page, 'sync'); updateBanner(); updateLiveHeader(); broadcastState(); } }, 'Torna a seguir'));
+    b.replaceChildren(`Navegant lliure. El principal és a la pàg. ${S.remote.page}.`, el('button', { class: 'btn sm', onclick: () => { S.live.following = true; liveGo(remoteSheet(), 'sync'); updateBanner(); updateLiveHeader(); broadcastState(); } }, 'Torna a seguir'));
   } else b.hidden = true;
 }
 
@@ -1946,10 +2010,10 @@ hub.addEventListener('open', (e) => {
 hub.addEventListener('message', async (e) => {
   const { peer, msg } = e.detail;
   if (msg.type === 'state' && hub.role === 'follower' && peer.isPrincipal) {
-    S.remote = { hash: msg.hash, page: msg.page, title: msg.title };
+    S.remote = { hash: msg.hash, page: msg.page, sheet: msg.sheet, title: msg.title };
     const have = S.works.find((w) => w.hash === msg.hash) || (await db.all('works')).find((w) => w.hash === msg.hash);
     if (!have && !S._asked) { S._asked = msg.hash; hub.send(peer, { type: 'need', hash: msg.hash }); toast('Rebent el guió del principal…'); }
-    if (S.view === 'live' && S.work && S.work.hash === msg.hash && S.live.following) { const t = msg.sheet || sheetOf(msg.page); if (t !== S.page) liveGo(t, 'sync'); }
+    if (S.view === 'live' && S.work && S.work.hash === msg.hash && S.live.following) { const t = remoteSheet(); if (t !== S.page) liveGo(t, 'sync'); }
     updateBanner();
   }
   if (msg.type === 'need' && hub.role === 'principal') sendWorkTo(peer, msg.hash);
@@ -2005,7 +2069,11 @@ async function applyRemoteCues(msg) {
         // han canviat els salts: nou ordre de lectura
         const p = pdfOf(S.page); buildSheets(); S.page = sheetOf(p); book.showPage(S.page);
         if (S.live.mode === 'auto') setMode('auto', true);
-      } else if (S.live.follower) liveAnchors(w);
+      } else if (S.live.follower) {
+        // un cue nou (o mogut) que ja queda enrere no s'ha de disparar ara
+        const at = Math.max(S.live.follower.pos, S.live.vpos ?? -1);
+        for (const a of liveAnchors(w)) if (a.idx <= at) S.live.fired.add(a.cue.id);
+      }
       livePaint(); updateLiveFooter();
     }
   }
@@ -2048,6 +2116,7 @@ async function openSettings() {
   $('#st-vocab').checked = p.vocabLimit !== false;
   $('#st-noise').checked = p.noiseFilter !== false;
   $('#st-denoise').checked = !!p.denoise;
+  $('#st-gain').checked = p.autoGain !== false;
   engineRows();
   $('#st-offline').checked = !!p.preferOffline;
   $('#st-engine').options[0].textContent = nat ? 'Android / Google (millor amb internet)' : 'Google (cal internet)';
@@ -2080,11 +2149,12 @@ function saveQlab() { savePrefs(); qlab.configure(S.prefs.qlab); if (S.live) S.l
 async function refreshMics() {
   const sel = $('#st-mic');
   if (useWhisper()) {
-    let list = [];
-    try { list = JSON.parse(window.RegidorNative.audioInputs()); } catch (e) { /* res */ }
+    const list = nativeInputs();
     sel.replaceChildren(el('option', { value: '' }, 'Micròfon del dispositiu (per defecte)'), ...list.filter((d) => !d.builtin).map((d) => el('option', { value: String(d.id) }, d.name)));
-    sel.value = S.prefs.nativeMic || '';
-    if (sel.value !== (S.prefs.nativeMic || '')) sel.value = '';
+    const id = nativeMicId(false);
+    // triada però ara desendollada: que es vegi, i que no es perdi l'elecció
+    if (!id && S.prefs.nativeMic) sel.append(el('option', { value: S.prefs.nativeMic }, `${S.prefs.nativeMicName || 'Entrada triada'} (no connectada)`));
+    sel.value = id || S.prefs.nativeMic || '';
     return;
   }
   try {
@@ -2142,7 +2212,7 @@ async function speechTest() {
     const st = whisperStatus();
     if (!st || !st.ready) { out.textContent = '⚠ Falta descarregar el model de veu Whisper (aquí sota).'; btn.textContent = 'Prova el reconeixement'; return; }
     testEngine = new WhisperEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
-    testEngine.start(S.prefs.nativeMic, !!S.prefs.denoise);
+    testEngine.start(nativeMicId(false), !!S.prefs.denoise, S.prefs.autoGain !== false);
   } else if (S.prefs.engine === 'vosk') {
     if (!(await hasModel())) { out.textContent = '⚠ Falta el model de català de Vosk.'; btn.textContent = 'Prova el reconeixement'; return; }
     testEngine = new VoskEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
@@ -2170,7 +2240,7 @@ function batteryUi() {
 // només les opcions que valen per al motor triat
 function engineRows() {
   const wh = useWhisper();
-  $('#st-denoise-row').hidden = !wh;
+  $('#st-denoise-row').hidden = !wh; $('#st-gain-row').hidden = !wh;
   $('#st-vocab-row').hidden = S.prefs.engine !== 'vosk';
   $('#st-noise-row').hidden = wh || S.prefs.engine === 'google';
 }
@@ -2237,7 +2307,7 @@ function bindSettingsUi() {
   $('#st-fallback').onchange = (e) => { S.prefs.autoFallback = e.target.checked; savePrefs(); };
   $('#st-lost').onchange = (e) => { S.prefs.lostSecs = Math.max(3, +e.target.value || 8); savePrefs(); };
   $('#st-standby').onchange = (e) => { S.prefs.standbyWords = Math.max(3, +e.target.value || 12); savePrefs(); };
-  $('#st-mic').onchange = (e) => { if (useWhisper()) S.prefs.nativeMic = e.target.value; else S.prefs.micId = e.target.value; savePrefs(); if (meterStream) { micTest(); micTest(); } };
+  $('#st-mic').onchange = (e) => { if (useWhisper()) { S.prefs.nativeMic = e.target.value; const d = nativeInputs().find((x) => String(x.id) === e.target.value); S.prefs.nativeMicName = d ? micBase(d.name) : ''; } else S.prefs.micId = e.target.value; savePrefs(); if (meterStream) { micTest(); micTest(); } };
   $('#st-mic-test').onclick = () => micTest();
   $('#st-mic-refresh').onclick = async () => { try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach((t) => t.stop()); } catch (e) { /* res */ } refreshMics(); };
   $('#st-model-file').onchange = async (e) => {
@@ -2258,6 +2328,7 @@ function bindSettingsUi() {
   $('#st-noise').onchange = (e) => { S.prefs.noiseFilter = e.target.checked; savePrefs(); };
   // el canvi s'aplica en reiniciar l'escolta (al live, es reinicia sola)
   $('#st-denoise').onchange = (e) => { S.prefs.denoise = e.target.checked; savePrefs(); if (S.view === 'live' && engine instanceof WhisperEngine) { engine.stop(); engine = null; startEngine(); } };
+  $('#st-gain').onchange = (e) => { S.prefs.autoGain = e.target.checked; savePrefs(); if (S.view === 'live' && engine instanceof WhisperEngine) { engine.stop(); engine = null; startEngine(); } };
   $('#st-vocab').onchange = (e) => { S.prefs.vocabLimit = e.target.checked; savePrefs(); };
   $('#st-volkeys').onchange = (e) => { S.prefs.volumeKeys = e.target.checked; savePrefs(); };
   $('#ql-secure').onchange = (e) => { S.prefs.qlab.secure = e.target.checked; saveQlab(); };

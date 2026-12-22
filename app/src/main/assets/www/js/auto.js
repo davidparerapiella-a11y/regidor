@@ -88,7 +88,25 @@ export function readingOrder(texts, pageCount, jumps) {
   return sheets;
 }
 
+// Capçaleres i peus («Versió 2026», «LA CASA DEL FAR — ACTE II 12»): la mateixa línia a dalt o a baix de moltes pàgines. No es diuen.
+export function runningLines(texts, pageCount) {
+  const key = (L) => L.t.toLowerCase().replace(/[\d\s.·|/–—-]+/g, ' ').trim();
+  const edge = (L) => L.y1 < 0.13 || L.y0 > 0.9;
+  const seen = new Map();
+  for (let n = 1; n <= pageCount; n++) for (const L of texts[n] || []) {
+    if (!edge(L)) continue;
+    const k = key(L); if (!k) continue;
+    const e = seen.get(k) || seen.set(k, []).get(k);
+    if (!e.some((x) => x.n === n)) e.push({ n, y: L.y0 });
+  }
+  const min = Math.max(3, Math.min(8, pageCount * 0.34)), out = new Set();
+  // (i sempre a la mateixa alçada: una rèplica que es repeteix no ho fa)
+  for (const [k, e] of seen) { const ys = e.map((x) => x.y).sort((a, b) => a - b), mid = ys[ys.length >> 1]; if (ys.filter((y) => Math.abs(y - mid) < 0.012).length >= min) out.add(k + '@' + mid.toFixed(4)); }
+  return (L) => { if (!out.size || !edge(L)) return false; const k = key(L); for (const o of out) { const i = o.lastIndexOf('@'); if (o.slice(0, i) === k && Math.abs(+o.slice(i + 1) - L.y0) < 0.012) return true; } return false; };
+}
+
 export function buildIndex(texts, pageCount, sheets = null) {
+  const isRunning = runningLines(texts, pageCount);
   const tokens = []; // {w, page, line, x, turn, waitAfter}
   const lines = [];  // {page, y0, y1, first, last}  (first/last = índexs de token, -1 si cap)
   let depth = 0, depthLines = 0;
@@ -128,6 +146,7 @@ export function buildIndex(texts, pageCount, sheets = null) {
       const lineStartsInside = depth > 0 || /^\s*\(/.test(L.t) || !!L.it;
       // línia només en majúscules (nom de personatge sol, «ESCENA 1 – MAGATZEM», títol de cançó): no es diu
       if (/^\s*[-–—]?\s*\d{1,3}\s*[-–—]?\s*$/.test(L.t) || /^\s*(p[àa]g(ina)?\.?\s*)?\d{1,3}\s*(\/|de)\s*\d{1,3}\s*$/i.test(L.t)) continue;   // número de pàgina
+      if (isRunning(L)) continue;   // capçalera o peu de pàgina
       const letters = L.t.replace(/[^\p{L}]/gu, '');
       if (letters.length && letters === letters.toUpperCase() && L.t.split(/\s+/).length <= 7 && !L.it) {
         // «1-BON DIA», «3 - CANÇÓ DEL BAR»: comença una cançó → esperem la lletra
@@ -234,10 +253,29 @@ function sim(a, b, pa, pb) {
   return -1;
 }
 
+// ---- comparació per sons ----
+// El reconeixedor sovint escriu paraules que no són però que SONEN igual i talla on no toca
+// («es va demorar un altre dia per l'altra la desaparèixer» = «es va enamorar d'un altre i va desaparèixer»).
+// Paraula per paraula no s'assembla; com a cadena de sons seguida, sí.
+export function sounds(w) {
+  return w
+    .replace(/qu(?=[ei])/g, 'k').replace(/gu(?=[ei])/g, 'g').replace(/ny|ñ/g, 'n').replace(/t[xjg]|dj|ix/g, 'x').replace(/ll/g, 'l')
+    .replace(/c(?=[ei])/g, 's').replace(/g(?=[ei])/g, 'j').replace(/[cq]/g, 'k').replace(/[çz]/g, 's').replace(/[vw]/g, 'b').replace(/h/g, '').replace(/y/g, 'i')
+    .replace(/([aeiou])r$/, '$1').replace(/nt$/, 'n').replace(/(.)\1+/g, '$1');
+}
+// semblança entre dos sons: igual 1; vocals neutres (a/e, o/u) 0,6; consonants del mateix grup 0,3; la resta resta
+const SND = (() => {
+  const cls = { a: 1, e: 1, o: 2, u: 2, i: 3, b: 4, p: 4, f: 4, d: 5, t: 5, g: 6, k: 6, s: 7, x: 7, j: 7, m: 8, n: 8, l: 9, r: 9 };
+  const M = new Float32Array(65536).fill(-0.9);
+  const vow = (c) => cls[c] <= 3;
+  for (const a in cls) for (const b in cls) M[a.charCodeAt(0) * 256 + b.charCodeAt(0)] = a === b ? 1 : cls[a] === cls[b] ? (vow(a) ? 0.6 : 0.3) : vow(a) && vow(b) ? -0.5 : vow(a) !== vow(b) ? -1.1 : -0.8;
+  return M;
+})();
+
 export const TOLERANCE = {
-  baixa: { thr: 0.62, minHits: 4 },
-  mitjana: { thr: 0.46, minHits: 3 },
-  alta: { thr: 0.34, minHits: 3 },
+  baixa: { thr: 0.62, minHits: 4, snd: 3 },
+  mitjana: { thr: 0.46, minHits: 3, snd: 0 },
+  alta: { thr: 0.34, minHits: 3, snd: -1.5 },
 };
 
 export class Follower {
@@ -249,6 +287,11 @@ export class Follower {
     // primera paraula de cada pàgina (per definir la finestra de cerca)
     this.pageStart = {};
     index.tokens.forEach((t, i) => { if (this.pageStart[t.page] === undefined) this.pageStart[t.page] = i; });
+    // tot el guió com una sola cadena de sons (seq) i la paraula de cada so (own)
+    const seq = [], own = [], from = [];
+    index.tokens.forEach((t, i) => { from.push(seq.length); for (const c of sounds(t.w)) { seq.push(c.charCodeAt(0) & 255); own.push(i); } });
+    from.push(seq.length);
+    this.snd = { seq: Uint8Array.from(seq), own: Int32Array.from(own), from };
   }
   setTolerance(t) { this.tol = TOLERANCE[t] || TOLERANCE.mitjana; }
   setPos(i) { this.pos = Math.max(-1, Math.min(this.index.tokens.length - 1, i)); this.lastAccept = Date.now(); this.lastProgress = Date.now(); this.pending = null; this.cands = []; this.wait = null; if (this.pos >= 0) this.checkWait(); }
@@ -320,11 +363,60 @@ export class Follower {
     return best;
   }
 
+  // Alineament local per sons entre el que s'ha sentit i les paraules [lo, hi) del guió.
+  // s: puntuació (≈ sons encertats) · s2: la del millor lloc diferent · old: el que ja s'explicava sense avançar
+  alignSounds(heard, lo, hi) {
+    const { seq, own, from } = this.snd;
+    const h = heard.map(sounds).join('');
+    const L = from[lo], m = from[hi] - L;
+    if (h.length < 8 || m <= 0) return null;
+    let p = new Float32Array(m + 1), q = new Float32Array(m + 1);
+    const top = new Float32Array(hi - lo);   // millor puntuació que acaba a cada paraula
+    for (let i = 0; i < h.length; i++) {
+      const row = (h.charCodeAt(i) & 255) * 256;
+      let left = 0;
+      for (let j = 1; j <= m; j++) {
+        let v = p[j - 1] + SND[row + seq[L + j - 1]];
+        const u = p[j] - 0.75; if (u > v) v = u;
+        const l = left - 0.75; if (l > v) v = l;
+        if (v < 0) v = 0;
+        q[j] = left = v;
+        const w = own[L + j - 1] - lo; if (v > top[w]) top[w] = v;
+      }
+      [p, q] = [q, p];
+    }
+    let idx = -1, best = 0, old = 0;
+    for (let w = 0; w < top.length; w++) {
+      const d = lo + w - this.pos;
+      if (d <= 0) { if (top[w] > old) old = top[w]; continue; }
+      const rank = top[w] - 0.008 * d;    // en igualtat, el lloc més proper
+      if (rank > best) { best = rank; idx = lo + w; }
+    }
+    if (idx < 0) return null;
+    let s2 = 0;
+    for (let w = 0; w < top.length; w++) if (Math.abs(lo + w - idx) > 12 && lo + w > this.pos && top[w] > s2) s2 = top[w];
+    return { idx, s: top[idx - lo], s2, old };
+  }
+
+  // Les paraules no quadren: i els sons? Llindars mesurats amb una funció sencera (en un lloc equivocat, ≥14 surt un 0,2 % dels cops)
+  matchSounds(h, lo, hi, base = this.pos) {
+    const r = this.alignSounds(h, lo, hi);
+    if (!r) return null;
+    const d = r.idx - base, x = this.tol.snd || 0;
+    // ha d'explicar clarament més del que ja sabíem (text nou, no el que ja havíem seguit)
+    if (r.s < r.old + 3) return null;
+    // (just a continuació n'hi ha prou amb menys: en 25 paraules és molt difícil que l'atzar hi soni igual)
+    const need = d <= 25 ? 10 : d <= 60 ? 12 : d <= 200 ? 14 : 17;
+    if (r.s < need + x || r.s - r.s2 < (d > 60 ? 3 : r.s < 12 ? 3 : -99)) return null;
+    return r;
+  }
+
   // heard: paraules normalitzades (les últimes)
   // noGlobal: per als trossos intermedis d'una mateixa frase (la cerca a tot el guió és cara; un cop per frase n'hi ha prou)
   match(heard, noGlobal = false) {
     const toks = this.index.tokens;
     if (!toks.length || heard.length < 2) return null;
+    this.idleWait();
     if (this.wait) return this.matchWait(heard);
     const h = heard.slice(-14);
     const n = h.length;
@@ -343,7 +435,7 @@ export class Follower {
     const lost = this.pos >= 0 && sinceAccept > 4000;
     const zoneHi = this.endOfPage(curPage + 2);
     const inZone = !!r && r.idx <= zoneHi;
-    let global = false;
+    let global = false, bySound = 0;
     // si fa estona que no el trobem (i no ens han posat la pàgina a mà), el busquem a tot el guió
     if (!noGlobal && (this.pos < 0 || sinceAccept > 4000) && !hinted && (!r || conf < this.tol.thr + 0.1)) {
       const g = this.align(h, 0, toks.length);
@@ -381,12 +473,20 @@ export class Follower {
     if (!accepted && rLocal && this.pos >= 0 && this.chainAccept(rLocal, Date.now(), this.pos - 3, hi)) {
       r = rLocal; global = false; accepted = true;
     }
+    if (!accepted && this.pos >= 0) {
+      const q = this.matchSounds(h, Math.max(0, this.pos - 40), hi);
+      if (q) { r = { idx: q.idx, hits: Math.round(q.s / 4), strong: 3, fresh: 3 }; conf = Math.min(1, q.s / 24); global = false; accepted = true; bySound = q.s; }
+    }
     // Límit de velocitat: un actor no diu més de ~4 paraules per segon. Un salt més gran (s'han saltat text,
     // o ha estat soroll/riures que s'assemblen al guió) s'ha de CONFIRMAR amb una segona coincidència al mateix lloc.
     if (accepted && this.pos >= 0) {
+      const d = r.idx - this.pos;
       const dt = Math.max(0, (now - (this.lastProgress || now)) / 1000);
       const allowed = 30 + 4.5 * dt;
-      if (global || d > allowed || d < -3) {
+      // una frase llarga i clara dins la zona propera (com les de Whisper) es pot acceptar sense esperar la confirmació
+      const clear = bySound >= 20 && r.idx <= zoneHi || !global && d > 0 && r.idx <= zoneHi && r.hits >= 9 && conf >= 0.8 && (r.strong || 0) >= 4 && (r.fresh || 0) >= 6;
+      // (per sons i lluny, si no és claríssim, també es confirma)
+      if (!clear && (global || d > allowed || d < -3 || (bySound && d > 60 && bySound < 18))) {
         const p = this.pending;
         // la confirmació ha de venir d'un resultat diferent (no d'un altre tros de la mateixa frase)
         if (p && Math.abs(p.idx - r.idx) <= 25 && now - p.t >= 500 && now - p.t < 9000 && r.idx >= p.idx - 3) {
@@ -438,13 +538,22 @@ export class Follower {
     this.wait = t && t.waitAfter ? { kind: t.waitAfter, at: this.pos, since: Date.now() } : null;
   }
 
+  // Si ens hem quedat a 1-3 paraules del final de l'acte i ja no se sent text, també esperem
+  // (abans d'una cançó no: allà el text continua de seguida i la cerca normal el troba millor):
+  // si no, tot l'entreacte buscaríem per tot el guió amb les converses del públic
+  idleWait() {
+    if (this.wait || this.pos < 0 || Date.now() - this.lastAccept < 8000 || (this.hintUntil && Date.now() < this.hintUntil)) return;
+    const toks = this.index.tokens;
+    for (let i = this.pos + 1; i <= this.pos + 3 && i < toks.length; i++) if (toks[i].waitAfter === 'blank') { this.wait = { kind: toks[i].waitAfter, at: i, since: Date.now() }; return; }
+  }
+
   // En espera: només s'accepta el text que ve just després (res de recol·locar-se per la música o el soroll)
   matchWait(heard) {
     const toks = this.index.tokens, now = Date.now();
     const h = heard.slice(-14);
     const maxScore = 1.8 * Math.min(h.length, 10);
     const at = this.wait.at;
-    const r = this.align(h, at + 1, Math.min(toks.length, at + 400));
+    let q = null, r = this.align(h, at + 1, Math.min(toks.length, at + 400));
     if (!r) return null;
     const conf = Math.min(1, r.raw / maxScore);
     const ok = conf >= this.tol.thr - 0.06 && r.hits >= 3 && (r.strong || 0) >= 2 && (r.fresh || 0) >= 1;
@@ -452,6 +561,8 @@ export class Follower {
     // just després de la cançó / l'entreacte: com una coincidència normal
     if (ok && r.start <= at + 40) accepted = true;
     else if (this.chainAccept(r, now, at - 3, at + 400)) accepted = true;
+    // per sons: a prop, com sempre; lluny (cançó llarga que no s'ha entès, o text saltat) només si és molt clar
+    else if ((q = this.matchSounds(h, at + 1, Math.min(toks.length, at + 1000), at)) && (q.idx - at <= 60 ? q.s >= 14 : q.s >= 18 && q.s - q.s2 >= 4)) { r = { ...(r || {}), idx: q.idx, hits: Math.round(q.s / 4) }; accepted = true; }
     // més endavant (s'han saltat text, o no s'ha entès el principi): cal un segon resultat que hi coincideixi
     else if (ok) {
       const p = this.pending;
@@ -615,7 +726,7 @@ export class WhisperEngine {
     this.buf = new WordBuffer();
     this.timings = [];
   }
-  start(deviceId, denoise) {
+  start(deviceId, denoise, gain = true) {
     const msgs = {
       perm: 'Cal donar permís de micròfon a Regidor (Ajustos d’Android › Aplicacions › Regidor › Permisos).',
       model: 'Falta descarregar el model de veu Whisper (Configuració › Model de veu).',
@@ -651,7 +762,7 @@ export class WhisperEngine {
         this.onStatus('error', msgs[text] || ('Whisper: ' + String(text).replace(/^whisper:/, '')));
       }
     };
-    window.RegidorNative.whisperStart(+deviceId || 0, !!denoise);
+    window.RegidorNative.whisperStart(+deviceId || 0, !!denoise, gain !== false);
   }
   // Whisper dona frases senceres de cop: les recorrem totes en finestres de 14 paraules (si no, només es miraria la cua)
   feed(k) {
