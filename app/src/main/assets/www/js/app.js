@@ -1324,6 +1324,8 @@ function startAuto() {
     setMode('manual'); return;
   }
   S.live.follower = new Follower(S.live.index, S.prefs.tolerance);
+  // l'AINA transcriu tan bé que podem demanar més semblança: la meitat d'avanços falsos i el mateix seguiment
+  S.live.follower.sndExtra = useWhisper() && voiceModelNow() === 'aina' ? 3 : 0;
   S.live.vocab = null;
   const first = S.live.index.tokens.findIndex((t) => t.page >= S.page);
   // (si a partir d'aquí ja no hi ha text, ens posem al final)

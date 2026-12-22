@@ -402,7 +402,7 @@ export class Follower {
   matchSounds(h, lo, hi, base = this.pos) {
     const r = this.alignSounds(h, lo, hi);
     if (!r) return null;
-    const d = r.idx - base, x = this.tol.snd || 0;
+    const d = r.idx - base, x = (this.tol.snd || 0) + (this.sndExtra || 0);
     // ha d'explicar clarament més del que ja sabíem (text nou, no el que ja havíem seguit)
     if (r.s < r.old + 3) return null;
     // (just a continuació n'hi ha prou amb menys: en 25 paraules és molt difícil que l'atzar hi soni igual)
