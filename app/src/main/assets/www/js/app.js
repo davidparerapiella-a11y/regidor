@@ -4,7 +4,7 @@ import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, 
 import { ocrCanvas } from './ocr.js';
 import { Sheet, CUE_TYPES, TYPE_KEYS, ACTIONS, FX_KINDS, isIntervalAction, isJump, cueLabel } from './sheet.js';
 import { Book } from './book.js';
-import { buildIndex, readingOrder, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, WhisperEngine, hasWhisper, whisperStatus, WHISPER_MODEL_URL, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
+import { buildIndex, readingOrder, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, WhisperEngine, hasWhisper, whisperStatus, WHISPER_MODEL_URL, AINA_MODEL_URL, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
 import { SyncHub, qrSvg, QrScanner } from './sync.js';
 import { QLab, QLAB_DEFAULTS, isNative } from './qlab.js';
 import { appInfo, checkUpdate, startDownload } from './update.js';
@@ -40,7 +40,7 @@ const S = {
 
 const PREF_DEFAULTS = {
   deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, turnEarly: 5, predict: true, autoFallback: false, lostSecs: 12, standbyWords: 12,
-  micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, noiseFilter: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
+  voiceModel: 'aina', micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, noiseFilter: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
 };
 
 const hub = new SyncHub();
@@ -110,6 +110,7 @@ async function loadWorks() {
   }
   S.works = sortWorks(all);
   renderLib();
+  modelBanner();
 }
 
 // canvia uns camps d'una obra sense trepitjar la resta (es rellegeix just abans de desar)
@@ -983,7 +984,7 @@ let clockTimer, wakeLock;
 function enterLive() {
   show('live');
   // el model de veu es va carregant mentre mires el guió: l'automàtic arrencarà a l'instant
-  if (useWhisper()) { try { const st = whisperStatus(); if (st && st.ready) window.RegidorNative.whisperPreload(); } catch (e) { /* res */ } }
+  if (useWhisper()) { try { const st = whisperStatus(); if (st && st.ready) window.RegidorNative.whisperPreload(S.prefs.voiceModel); } catch (e) { /* res */ } }
   S.live.start = Date.now();
   S.live.qlabFired = new Set(); S.live.qlNext = -1; S.live.qlPinned = false;
   if (S.prefs.qlab.enabled) qlab.subscribe();
@@ -1288,6 +1289,8 @@ function flashGo(c) {
 }
 
 // ---- mode automàtic ----
+// model de veu que es farà servir: el triat o, si no està descarregat, l'altre
+function voiceModelNow(st = whisperStatus() || {}) { const w = S.prefs.voiceModel === 'whisper' ? ['whisper', 'aina'] : ['aina', 'whisper']; return w.find((m) => st[m]) || ''; }
 function useWhisper() { return S.prefs.engine === 'whisper' && hasWhisper(); }
 // recordatori (un cop per sessió) si Android encara pot restringir la bateria
 function batteryReminder() {
@@ -1332,7 +1335,7 @@ function startAuto() {
   S.live.nowCue = null;
   refreshCueStates(false);
   const pageWords = S.live.index.tokens.filter((t) => t.page === S.page).length;
-  S.live.engineName = useWhisper() ? 'Whisper' : S.prefs.engine === 'vosk' ? 'Vosk' : hasNativeSpeech() ? 'Android' : 'Google';
+  S.live.engineName = useWhisper() ? (voiceModelNow() === 'aina' ? 'AINA' : 'Whisper') : S.prefs.engine === 'vosk' ? 'Vosk' : hasNativeSpeech() ? 'Android' : 'Google';
   S.live.heardAny = false;
   setListen('loading', `Iniciant ${S.live.engineName}… (${pageWords} paraules en aquesta pàgina)`);
   clearTimeout(S.live.silentTimer);
@@ -1348,7 +1351,7 @@ function startEngine() {
   const onStatus = (st, msg) => {
     if (st === 'error') {
       // un error que es repeteix (el vigilant reinicia el motor) només s'avisa un cop per minut
-      if (/^Whisper:/.test(msg) && !/descarrega/.test(msg)) msg += ' · Si es repeteix: Configuració › Model de veu › Esborra i torna’l a descarregar.';
+      if (/^Motor de veu:/.test(msg) && !/descarrega/.test(msg)) msg += ' · Si es repeteix: Configuració › Model de veu › Esborra i torna’l a descarregar.';
       setListen('lost', msg);
       const now = Date.now();
       if (msg !== S.live.lastErr || now - (S.live.lastErrAt || 0) > 60000) { toast(msg, 4500); S.live.lastErr = msg; S.live.lastErrAt = now; }
@@ -1361,13 +1364,13 @@ function startEngine() {
   if (useWhisper()) {
     const st = whisperStatus();
     if (!st || !st.ready) {
-      setListen('lost', 'Falta el model de veu Whisper');
-      toast('Cal descarregar el model de veu Whisper (un sol cop, 375 MB). Obre Configuració › Model de veu.', 6000, true);
+      setListen('lost', 'Falta el model de veu');
+      toast('Cal descarregar el model de veu (un sol cop, 142 MB). Obre Configuració › Model de veu.', 6000, true);
       return;
     }
     engine = new WhisperEngine(onWords, onStatus, levelDot);
-    S.live.micId = nativeMicId(true);
-    engine.start(S.live.micId, !!S.prefs.denoise, S.prefs.autoGain !== false);
+    S.live.micId = nativeMicId(true);   // (el model, el triat; si no està descarregat, l'altre)
+    engine.start(S.live.micId, !!S.prefs.denoise, S.prefs.autoGain !== false, S.prefs.voiceModel);
   } else if (S.prefs.engine === 'vosk') {
     hasModel().then((ok) => {
       if (!ok) { toast('Falta el model de català de Vosk. Carrega’l a Configuració.', 4500); setListen('lost', 'Falta el model'); return; }
@@ -2197,7 +2200,7 @@ async function speechTest() {
   const onWords = (w, raw) => {
     let speed = '';
     const k = testEngine && testEngine.slowness ? testEngine.slowness() : 0;
-    if (k) speed = k < 0.5 ? '\n⚡ Rapidesa: va sobrat' : k < 0.9 ? '\n⚡ Rapidesa: correcte' : '\n⚠ Rapidesa: aquest dispositiu va massa just per a Whisper';
+    if (k) speed = k < 0.5 ? '\n⚡ Rapidesa: va sobrat' : k < 0.9 ? '\n⚡ Rapidesa: correcte' : '\n⚠ Rapidesa: aquest dispositiu va massa just per a aquest model';
     out.textContent = '✓ Sentit: ' + raw + speed;
   };
   const onStatus = (st, msg) => {
@@ -2210,9 +2213,9 @@ async function speechTest() {
   };
   if (useWhisper()) {
     const st = whisperStatus();
-    if (!st || !st.ready) { out.textContent = '⚠ Falta descarregar el model de veu Whisper (aquí sota).'; btn.textContent = 'Prova el reconeixement'; return; }
+    if (!st || !st.ready) { out.textContent = '⚠ Falta descarregar el model de veu (aquí sota).'; btn.textContent = 'Prova el reconeixement'; return; }
     testEngine = new WhisperEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
-    testEngine.start(nativeMicId(false), !!S.prefs.denoise, S.prefs.autoGain !== false);
+    testEngine.start(nativeMicId(false), !!S.prefs.denoise, S.prefs.autoGain !== false, S.prefs.voiceModel);
   } else if (S.prefs.engine === 'vosk') {
     if (!(await hasModel())) { out.textContent = '⚠ Falta el model de català de Vosk.'; btn.textContent = 'Prova el reconeixement'; return; }
     testEngine = new VoskEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
@@ -2253,22 +2256,48 @@ function whisperUi() {
   $('#st-vosk-card').hidden = avail && S.prefs.engine !== 'vosk';
   if (!avail) return;
   const st = whisperStatus() || {};
-  $('#st-wh').textContent = st.ready ? '✓ Model instal·lat' : st.downloading ? 'Descarregant…' : 'No descarregat';
-  $('#st-wh-dl').hidden = !!st.ready;
-  $('#st-wh-del').hidden = !st.ready;
+  const now = voiceModelNow(st);
+  $('#st-wh').textContent = st.downloading ? 'Descarregant…' : st.aina ? '✓ AINA instal·lat' : st.whisper ? 'Ara fa servir Whisper: l’AINA encara no està descarregat' : 'No descarregat';
+  $('#st-wh-dl').hidden = !!st.aina || !!st.downloading;
+  $('#st-wh-del').hidden = !st.aina;
   $('#st-wh-bar').hidden = !st.downloading;
+  // Whisper: només si ja el tenies (es pot triar o esborrar per recuperar espai)
+  $('#st-wh-old').hidden = !st.whisper;
+  $('#st-wh-use').hidden = !(st.aina && st.whisper);
+  document.querySelectorAll('#st-wh-use button').forEach((b) => b.classList.toggle('on', b.dataset.m === now));
   const ok = st.ramMB >= 3500 && st.cores >= 6;
   $('#st-wh-dev').textContent = st.model ? `Aquest dispositiu: ${st.model}, ${Math.round(st.ramMB / 1024)} GB RAM, ${st.cores} nuclis${ok ? '' : ' · pot anar just'}.` : '';
+}
+function downloadAina() {
+  const st = whisperStatus();
+  if (!st || st.downloading || st.aina) return;
+  $('#st-wh').textContent = 'Començant la descàrrega…';
+  $('#st-wh-bar').hidden = false; $('#st-wh-dl').hidden = true;
+  window.RegidorNative.whisperDownload(AINA_MODEL_URL, 'aina', WHISPER_MODEL_URL + 'silero_vad.onnx');
+  modelBanner(0);
+}
+// a la biblioteca: el model nou encara no hi és
+function modelBanner(pct) {
+  const b = $('#model-banner'); if (!b) return;
+  const st = hasWhisper() ? whisperStatus() : null;
+  if (!st || st.aina || S.prefs.engine !== 'whisper') { b.hidden = true; return; }
+  const going = st.downloading || pct != null;
+  if (going && b.dataset.go === '1') { if (pct != null) b.querySelector('button').textContent = `${pct} %`; return; }
+  b.hidden = false; b.dataset.go = going ? '1' : '';
+  const bt = el('button', { class: 'btn pri sm', onclick: () => downloadAina() }, going ? `${pct || 0} %` : 'Descarrega (142 MB)');
+  bt.disabled = !!going;
+  b.replaceChildren(el('div', { style: 'flex:1;min-width:0' }, el('b', {}, 'Model de veu nou, fet per al català'), el('div', { class: 'hint', style: 'color:#CFE3FF' }, 'Entén molt millor els actors i va més de pressa. Cal descarregar-lo un sol cop, amb Wi-Fi.')), bt);
 }
 window.__regidorWhisperDl = (v) => {
   const [k, a, b] = String(v).split(':');
   if (k === 'progress') {
     const pct = Math.min(100, Math.round((100 * +a) / (+b || 1)));
     $('#st-wh').textContent = `Descarregant… ${pct}% (${Math.round(+a / 1048576)} MB)`;
-    $('#st-wh-bar').hidden = false; $('#st-wh-bar').firstElementChild.style.width = pct + '%';
-  } else if (k === 'done') { toast('Model de veu descarregat ✓ Ja pots fer servir el mode automàtic sense internet.', 5000); whisperUi(); }
+    $('#st-wh-bar').hidden = false; $('#st-wh-bar').firstElementChild.style.width = pct + '%'; $('#st-wh-dl').hidden = true;
+    modelBanner(pct);
+  } else if (k === 'done') { toast('Model de veu descarregat ✓ El mode automàtic ja funciona sense internet.', 5000); whisperUi(); modelBanner(); }
   else if (k === 'deleted') { toast('Model esborrat'); whisperUi(); }
-  else if (k === 'error') { toast('No s’ha pogut descarregar el model: ' + String(v).slice(6), 6000); whisperUi(); }
+  else if (k === 'error') { toast('No s’ha pogut descarregar el model: ' + String(v).slice(6), 6000); whisperUi(); modelBanner(); }
 };
 
 async function refreshModel() {
@@ -2292,14 +2321,10 @@ function bindSettingsUi() {
   $('#st-sync-open').onclick = () => { $('#dlg-settings').close(); openSync(); };
   $('#st-bat-req').onclick = () => { window.RegidorNative.requestBatteryFree(); setTimeout(batteryUi, 1500); };
   $('#st-bat-oem').onclick = () => window.RegidorNative.openOemBattery();
-  $('#st-wh-dl').onclick = () => {
-    const st = whisperStatus();
-    if (st && st.downloading) return;
-    $('#st-wh').textContent = 'Començant la descàrrega…';
-    $('#st-wh-bar').hidden = false;
-    window.RegidorNative.whisperDownload(WHISPER_MODEL_URL);
-  };
-  $('#st-wh-del').onclick = () => { if (confirm('Esborrar el model de veu Whisper? (es pot tornar a descarregar)')) window.RegidorNative.whisperDelete(); };
+  $('#st-wh-dl').onclick = () => downloadAina();
+  $('#st-wh-del').onclick = () => { if (confirm('Esborrar el model de veu AINA? (es pot tornar a descarregar)')) window.RegidorNative.whisperDelete('aina'); };
+  $('#st-wh-delold').onclick = () => { if (confirm('Esborrar el model Whisper (375 MB)? L’AINA el substitueix.')) window.RegidorNative.whisperDelete('whisper'); };
+  $('#st-wh-use').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; S.prefs.voiceModel = b.dataset.m; savePrefs(); whisperUi(); };
   $('#st-tol').onchange = (e) => { S.prefs.tolerance = e.target.value; savePrefs(); if (S.live.follower) S.live.follower.setTolerance(e.target.value); };
   $('#st-autoturn').onchange = (e) => { S.prefs.autoTurn = e.target.checked; savePrefs(); };
   $('#st-turnearly').onchange = (e) => { S.prefs.turnEarly = Math.max(0, Math.min(40, +e.target.value || 0)); savePrefs(); };

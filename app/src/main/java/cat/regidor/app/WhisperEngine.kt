@@ -14,6 +14,7 @@ import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserGtcrnModelConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeechDenoiserModelConfig
@@ -30,8 +31,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Reconeixement de veu sense connexió amb Whisper (sherpa-onnx).
- * Micròfon (AudioRecord 16 kHz) → detector de veu (Silero VAD) → Whisper.
+ * Reconeixement de veu sense connexió (sherpa-onnx), amb dos models possibles:
+ * - AINA: Conformer-Transducer català/castellà del Projecte AINA (BSC). El recomanat: entén molt millor el català i va ~5 cops més ràpid.
+ * - Whisper small: el d'abans; es fa servir si l'AINA encara no s'ha descarregat.
+ * Micròfon (AudioRecord 16 kHz) → detector de veu (Silero VAD) → model.
  * - Quan una frase acaba (silenci), es transcriu sencera ("final").
  * - Mentre algú parla molt de seguit, cada ~2,5 s es transcriu el que porta ("partial"),
  *   perquè el seguiment no vagi endarrerit en rèpliques llargues.
@@ -44,23 +47,33 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
         const val TOKENS = "small-tokens.txt"
         const val VAD = "silero_vad.onnx"
         val FILES = arrayOf(ENCODER, DECODER, TOKENS, VAD)
+        val AINA_FILES = arrayOf("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt", VAD)
+        fun files(model: String) = if (model == "aina") AINA_FILES else FILES
         const val SR = 16000
 
         @Volatile private var recognizer: OfflineRecognizer? = null
+        @Volatile private var loaded = ""     // quin model hi ha carregat
         private val loadLock = Any()
 
-        fun dir(ctx: Context): File = File(ctx.getExternalFilesDir(null), "whisper")
-        fun ready(ctx: Context): Boolean {
-            val d = dir(ctx)
-            return File(d, "ok").exists() && FILES.all { File(d, it).length() > 0 }
+        fun dir(ctx: Context, model: String): File = File(ctx.getExternalFilesDir(null), if (model == "aina") "aina" else "whisper")
+        fun ready(ctx: Context, model: String): Boolean {
+            val d = dir(ctx, model)
+            return File(d, "ok").exists() && files(model).all { File(d, it).length() > 0 }
+        }
+        /** el model demanat o, si no està descarregat, l'altre ("" = cap) */
+        fun pick(ctx: Context, want: String): String {
+            val a = if (want == "whisper") "whisper" else "aina"
+            val b = if (a == "aina") "whisper" else "aina"
+            return if (ready(ctx, a)) a else if (ready(ctx, b)) b else ""
         }
         fun libOk(): Boolean = try { System.loadLibrary("sherpa-onnx-jni"); true } catch (t: Throwable) { false }
-        fun release() { synchronized(loadLock) { try { recognizer?.release() } catch (t: Throwable) {}; recognizer = null } }
+        fun release() { synchronized(loadLock) { try { recognizer?.release() } catch (t: Throwable) {}; recognizer = null; loaded = "" } }
     }
 
     @Volatile private var running = false
     @Volatile private var denoise = false
     @Volatile private var autoGain = true
+    @Volatile private var model = "aina"
     private var thread: Thread? = null
     private val decoder = Executors.newSingleThreadExecutor()
     private val pending = AtomicInteger(0)
@@ -69,18 +82,22 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
     fun isRunning() = running
 
     /** Carrega el model en segon pla (en entrar al live), perquè l'automàtic arrenqui a l'instant */
-    fun preload() {
-        if (recognizer != null || !ready(ctx)) return
-        Thread({ try { loadRecognizer(); emit("preloaded", "") } catch (t: Throwable) { emit("error", "whisper:" + (t.message ?: t.javaClass.simpleName)) } }, "regidor-whisper-load").start()
+    fun preload(want: String) {
+        val m = pick(ctx, want)
+        if (m == "" || isRunning() || (recognizer != null && loaded == m)) return
+        Thread({ try { loadRecognizer(m); emit("preloaded", "") } catch (t: Throwable) { emit("error", "whisper:" + (t.message ?: t.javaClass.simpleName)) } }, "regidor-whisper-load").start()
     }
 
     /** denoise: neteja la veu amb GTCRN abans de detectar-la i transcriure-la (per a micros d'ambient) */
-    fun start(deviceId: Int, denoise: Boolean = false, autoGain: Boolean = true) {
+    fun start(deviceId: Int, denoise: Boolean = false, autoGain: Boolean = true, want: String = "aina") {
         stop()
         this.denoise = denoise
         this.autoGain = autoGain
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { emit("error", "perm"); return }
-        if (!ready(ctx)) { emit("error", "model"); return }
+        val m = pick(ctx, want)
+        if (m == "") { emit("error", "model"); return }
+        if (m != model) rtf = 0.3
+        model = m
         running = true
         val my = session.incrementAndGet()
         thread = Thread({ loop(deviceId, my) }, "regidor-whisper").apply { start() }
@@ -98,11 +115,26 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
         return if (n >= 8) 4 else if (n >= 4) 3 else 2
     }
 
-    private fun loadRecognizer(): OfflineRecognizer {
+    private fun loadRecognizer(m: String): OfflineRecognizer {
         synchronized(loadLock) {
-            recognizer?.let { return it }
-            val d = dir(ctx)
-            val cfg = OfflineRecognizerConfig(
+            recognizer?.let { if (loaded == m) return it }
+            // canvi de model: l'anterior es deixa anar pel mateix fil que transcriu (si no, el podríem tancar a mig fer servir)
+            recognizer?.let { old -> recognizer = null; loaded = ""; decoder.execute { try { old.release() } catch (t: Throwable) {} } }
+            val d = dir(ctx, m)
+            val cfg = if (m == "aina") OfflineRecognizerConfig(
+                featConfig = FeatureConfig(sampleRate = SR, featureDim = 80),
+                modelConfig = OfflineModelConfig(
+                    transducer = OfflineTransducerModelConfig(
+                        encoder = File(d, "encoder.int8.onnx").absolutePath,
+                        decoder = File(d, "decoder.int8.onnx").absolutePath,
+                        joiner = File(d, "joiner.int8.onnx").absolutePath,
+                    ),
+                    tokens = File(d, "tokens.txt").absolutePath,
+                    numThreads = threads(),
+                    modelType = "nemo_transducer",
+                    debug = false,
+                ),
+            ) else OfflineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = SR, featureDim = 80),
                 modelConfig = OfflineModelConfig(
                     whisper = OfflineWhisperModelConfig(
@@ -119,7 +151,7 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 ),
             )
             val r = OfflineRecognizer(null, cfg)
-            recognizer = r
+            recognizer = r; loaded = m
             return r
         }
     }
@@ -130,14 +162,18 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
         var vad: Vad? = null
         var den: OnlineSpeechDenoiser? = null
         try {
-            if (recognizer == null) emit("loading", "")
+            val mdl = model
+            val aina = mdl == "aina"
+            // l'AINA costa segons la durada (Whisper, sempre com 30 s): pot donar provisionals el doble de sovint
+            val step = if (aina) SR * 6 / 10 else SR * 6 / 5
+            if (recognizer == null || loaded != mdl) emit("loading", "")
             val t0 = System.currentTimeMillis()
-            val asr = loadRecognizer()
+            val asr = loadRecognizer(mdl)
             if (session.get() != my) return
             val loadMs = System.currentTimeMillis() - t0
             vad = Vad(null, VadModelConfig(
                 sileroVadModelConfig = SileroVadModelConfig(
-                    model = File(dir(ctx), VAD).absolutePath,
+                    model = File(dir(ctx, mdl), VAD).absolutePath,
                     // amb el guany automàtic, 0,3 deixa passar la veu llunyana (el soroll que hi entri, el seguiment el descarta)
                     threshold = if (autoGain) 0.3f else 0.45f,
                     minSilenceDuration = 0.25f,
@@ -221,8 +257,8 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                         submit(asr, join(head), true, my, now - tailMs)
                         val rest = ArrayList(cur.subList(k, cur.size))
                         cur.clear(); cur.addAll(rest); curLen = rest.sumOf { it.size }; lastPartial = 0
-                    } else if (fast && curLen - lastPartial >= SR * 6 / 5 && pending.get() == 0) {
-                        // dispositiu ràpid: provisional cada ~1,2 s
+                    } else if (fast && curLen - lastPartial >= step && pending.get() == 0) {
+                        // dispositiu ràpid: provisional cada ~0,6 s (AINA) o ~1,2 s (Whisper)
                         lastPartial = curLen
                         submit(asr, join(cur), false, my, now)
                     }
@@ -274,7 +310,7 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 }
                 val t = System.currentTimeMillis()
                 val s = asr.createStream()
-                try { s.setOption("max_tokens_per_second", "12") } catch (e: Throwable) {}
+                if (model != "aina") try { s.setOption("max_tokens_per_second", "12") } catch (e: Throwable) {}
                 s.acceptWaveform(samples, SR)
                 asr.decode(s)
                 val text = asr.getResult(s).text.trim()

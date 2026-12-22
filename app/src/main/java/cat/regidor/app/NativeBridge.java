@@ -313,7 +313,8 @@ public class NativeBridge implements RecognitionListener {
 
     // ---------------- Whisper (veu sense connexió) ----------------
     WhisperEngine whisper;
-    final long[] wDl = new long[WhisperEngine.Companion.getFILES().length];
+    long[] wDl = new long[0];
+    String wModel = "aina";
     boolean wDownloading;
 
     void emitW(String type, String text) {
@@ -332,11 +333,14 @@ public class NativeBridge implements RecognitionListener {
         try {
             JSONObject o = new JSONObject();
             o.put("lib", WhisperEngine.Companion.libOk());
-            o.put("ready", WhisperEngine.Companion.ready(act));
+            boolean aina = WhisperEngine.Companion.ready(act, "aina"), wh = WhisperEngine.Companion.ready(act, "whisper");
+            o.put("ready", aina || wh);
+            o.put("aina", aina);
+            o.put("whisper", wh);
             o.put("downloading", wDownloading);
             long bytes = 0;
-            File d = WhisperEngine.Companion.dir(act);
-            for (String f : WhisperEngine.Companion.getFILES()) bytes += new File(d, f).length();
+            for (String m : new String[] {"aina", "whisper"})
+                for (String f : WhisperEngine.Companion.files(m)) bytes += new File(WhisperEngine.Companion.dir(act, m), f).length();
             o.put("bytes", bytes);
             o.put("cores", Runtime.getRuntime().availableProcessors());
             android.app.ActivityManager am = (android.app.ActivityManager) act.getSystemService(Context.ACTIVITY_SERVICE);
@@ -349,15 +353,15 @@ public class NativeBridge implements RecognitionListener {
     }
 
     @JavascriptInterface
-    public void whisperStart(final int deviceId, final boolean denoise, final boolean autoGain) {
+    public void whisperStart(final int deviceId, final boolean denoise, final boolean autoGain, final String model) {
         if (whisper == null) whisper = new WhisperEngine(act, (t, v) -> { emitW(t, v); return kotlin.Unit.INSTANCE; });
-        wio.execute(() -> whisper.start(deviceId, denoise, autoGain));
+        wio.execute(() -> whisper.start(deviceId, denoise, autoGain, model));
     }
 
     @JavascriptInterface
-    public void whisperPreload() {
+    public void whisperPreload(final String model) {
         if (whisper == null) whisper = new WhisperEngine(act, (t, v) -> { emitW(t, v); return kotlin.Unit.INSTANCE; });
-        whisper.preload();
+        whisper.preload(model);
     }
 
     @JavascriptInterface
@@ -369,11 +373,11 @@ public class NativeBridge implements RecognitionListener {
     public String audioInputs() { return AudioInputs.INSTANCE.list(act); }
 
     @JavascriptInterface
-    public void whisperDelete() {
+    public void whisperDelete(final String model) {
         wio.execute(() -> {
             if (whisper != null) whisper.stop();
             WhisperEngine.Companion.release();
-            File d = WhisperEngine.Companion.dir(act);
+            File d = WhisperEngine.Companion.dir(act, model);
             File[] fs = d.listFiles();
             if (fs != null) for (File f : fs) f.delete();
             emitDl("deleted");
@@ -381,22 +385,24 @@ public class NativeBridge implements RecognitionListener {
     }
 
     @JavascriptInterface
-    public void whisperDownload(final String baseUrl) {
+    public void whisperDownload(final String baseUrl, final String model, final String vadUrl) {
         ui.post(() -> {
             if (wDownloading) return;
             try {
                 DownloadManager dm = (DownloadManager) act.getSystemService(Context.DOWNLOAD_SERVICE);
-                File d = WhisperEngine.Companion.dir(act);
+                wModel = model;
+                File d = WhisperEngine.Companion.dir(act, model);
                 d.mkdirs();
                 new File(d, "ok").delete();
-                String[] files = WhisperEngine.Companion.getFILES();
+                String[] files = WhisperEngine.Companion.files(model);
+                wDl = new long[files.length];
                 for (int i = 0; i < files.length; i++) {
                     File old = new File(d, files[i]);
                     if (old.exists()) old.delete();
-                    DownloadManager.Request r = new DownloadManager.Request(Uri.parse(baseUrl + files[i]));
+                    DownloadManager.Request r = new DownloadManager.Request(Uri.parse(files[i].equals(WhisperEngine.VAD) ? vadUrl : baseUrl + files[i]));
                     r.setTitle("Regidor: model de veu (" + (i + 1) + "/" + files.length + ")");
                     r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE);
-                    r.setDestinationInExternalFilesDir(act, null, "whisper/" + files[i]);
+                    r.setDestinationInExternalFilesDir(act, null, d.getName() + "/" + files[i]);
                     wDl[i] = dm.enqueue(r);
                 }
                 wDownloading = true;
@@ -432,10 +438,10 @@ public class NativeBridge implements RecognitionListener {
                 }
                 if (ok == wDl.length) {
                     wDownloading = false;
-                    try { new FileOutputStream(new File(WhisperEngine.Companion.dir(act), "ok")).close(); } catch (Exception e) { /* res */ }
+                    try { new FileOutputStream(new File(WhisperEngine.Companion.dir(act, wModel), "ok")).close(); } catch (Exception e) { /* res */ }
                     emitDl("done");
                 } else {
-                    emitDl("progress:" + done + ":" + Math.max(total, 377000000L));
+                    emitDl("progress:" + done + ":" + Math.max(total, "aina".equals(wModel) ? 142400000L : 377000000L));
                     wPoll(dm);
                 }
             } catch (Exception e) {

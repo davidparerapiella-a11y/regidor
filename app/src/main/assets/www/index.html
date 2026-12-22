@@ -49,6 +49,7 @@
     <label class="btn pri"><svg><use href="#i-up"/></svg><span>Importa<span class="hide-sm"> un guió (PDF)</span></span><input type="file" id="file-pdf" accept="application/pdf,.pdf,.regidor,application/zip" hidden></label>
   </header>
   <div class="banner" id="upd-banner" hidden></div>
+  <div class="banner" id="model-banner" hidden></div>
   <main class="lib-main">
     <div id="lib-tools" style="display:flex;align-items:center;gap:10px" hidden>
       <span class="hint" style="flex:1">Marca «De gira» per tenir-les sempre a dalt.</span>
@@ -166,7 +167,7 @@
     <div class="card">
       <span class="cap">Mode automàtic</span>
       <label class="row">Motor de reconeixement
-        <select class="inp" id="st-engine"><option value="whisper" id="st-eng-whisper">Whisper (sense connexió, recomanat)</option><option value="google">Google (cal internet)</option><option value="vosk">Vosk (antic, poc precís)</option></select></label>
+        <select class="inp" id="st-engine"><option value="whisper" id="st-eng-whisper">Sense connexió (recomanat)</option><option value="google">Google (cal internet)</option><option value="vosk">Vosk (antic, poc precís)</option></select></label>
       <div class="row"><span>Comprova què sent el dispositiu</span><button class="btn sm" id="st-sr-test">Prova el reconeixement</button></div>
       <div class="code" id="st-sr-out" hidden style="font-size:14px;user-select:text;white-space:pre-wrap"></div>
       <label class="row ql-opt" id="st-gain-row" hidden><span><b>Guany automàtic del micròfon</b><small class="hint" style="display:block">Puja sol el volum quan la veu arriba fluixa (tauleta lluny de l’escena, línia baixa). Recomanat sempre activat.</small></span><span class="sw"><input type="checkbox" id="st-gain"><i></i></span></label>
@@ -202,11 +203,14 @@
       <p class="hint">Perquè el sistema no aturi el micròfon ni l’app durant una funció llarga.</p>
     </div>
     <div class="card" id="st-wh-card" hidden>
-      <span class="cap">Model de veu Whisper (sense connexió)</span>
-      <div class="row"><span id="st-wh">Comprovant…</span><button class="btn sm" id="st-wh-dl">Descarrega (375 MB)</button></div>
+      <span class="cap">Model de veu (sense connexió)</span>
+      <div class="row"><span id="st-wh">Comprovant…</span><button class="btn sm" id="st-wh-dl">Descarrega (142 MB)</button></div>
       <div class="meter" id="st-wh-bar" hidden><div></div></div>
-      <p class="hint">Es descarrega un sol cop (millor amb Wi-Fi) i després funciona sense internet. <span id="st-wh-dev"></span></p>
-      <button class="btn sm danger" id="st-wh-del" hidden>Esborra el model</button>
+      <p class="hint">Català i castellà. Es descarrega un sol cop (millor amb Wi-Fi) i després funciona sense internet. <span id="st-wh-dev"></span></p>
+      <div class="row" id="st-wh-use" hidden><span>Model que es fa servir</span><div class="seg"><button data-m="aina">AINA</button><button data-m="whisper">Whisper</button></div></div>
+      <div class="row" id="st-wh-old" hidden><span>Whisper (l’anterior) ocupa 375 MB</span><button class="btn sm" id="st-wh-delold">Esborra Whisper</button></div>
+      <button class="btn sm danger" id="st-wh-del" hidden>Esborra l’AINA</button>
+      <p class="hint">Model del Projecte AINA (Barcelona Supercomputing Center), llicència CC BY 4.0. Conversió a ONNX: Murmur, de Quico Domingo.</p>
     </div>
     <div class="card" id="st-vosk-card">
       <span class="cap">Model de català sense connexió (Vosk)</span>
@@ -240,7 +244,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.24 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.25 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 

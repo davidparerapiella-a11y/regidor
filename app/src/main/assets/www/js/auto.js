@@ -698,6 +698,8 @@ export class NativeSpeechEngine {
 
 // Whisper (sherpa-onnx dins l'app Android): reconeixement sense connexió, molt més precís que Vosk.
 export const WHISPER_MODEL_URL = 'https://github.com/davidparerapiella-a11y/regidor/releases/download/model-whisper-small/';
+// Projecte AINA (BSC), Conformer-Transducer català/castellà · CC BY 4.0 · conversió a ONNX de Murmur (Q. Domingo)
+export const AINA_MODEL_URL = 'https://huggingface.co/quicodomingo/murmur-models/resolve/09823cbe8e8bfa747fee75a5bf3e0c4522cdfe0c/conformer-ca-es-sherpa/';
 export function whisperStatus() {
   try { return JSON.parse(window.RegidorNative.whisperStatus()); } catch (e) { return null; }
 }
@@ -726,10 +728,10 @@ export class WhisperEngine {
     this.buf = new WordBuffer();
     this.timings = [];
   }
-  start(deviceId, denoise, gain = true) {
+  start(deviceId, denoise, gain = true, model = 'aina') {
     const msgs = {
       perm: 'Cal donar permís de micròfon a Regidor (Ajustos d’Android › Aplicacions › Regidor › Permisos).',
-      model: 'Falta descarregar el model de veu Whisper (Configuració › Model de veu).',
+      model: 'Falta descarregar el model de veu (Configuració › Model de veu).',
       mic: 'No es pot obrir el micròfon (potser una altra app l’està fent servir).',
     };
     this.lastEvent = Date.now();
@@ -759,10 +761,10 @@ export class WhisperEngine {
       else if (type === 'error') {
         // si la neteja de veu no arrenca, el reconeixement continua sense: no és un error per avisar
         if (/^denoise:/.test(text)) { console.warn('Neteja de veu desactivada:', text); return; }
-        this.onStatus('error', msgs[text] || ('Whisper: ' + String(text).replace(/^whisper:/, '')));
+        this.onStatus('error', msgs[text] || ('Motor de veu: ' + String(text).replace(/^whisper:/, '')));
       }
     };
-    window.RegidorNative.whisperStart(+deviceId || 0, !!denoise, gain !== false);
+    window.RegidorNative.whisperStart(+deviceId || 0, !!denoise, gain !== false, model);
   }
   // Whisper dona frases senceres de cop: les recorrem totes en finestres de 14 paraules (si no, només es miraria la cua)
   feed(k) {
