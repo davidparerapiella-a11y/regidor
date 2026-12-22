@@ -1075,7 +1075,7 @@ function decorateLive(sheet, n) {
   if (S.live.mode === 'auto' && S.live.follower && S.live.follower.pos >= 0) {
     const tk = S.live.index.tokens[Math.max(S.live.follower.pos, S.live.vpos ?? -1)];
     const L = tk && S.live.index.lines[tk.line];
-    if (L && L.page === n) sheet.setHighlight(L.y0, L.y1, L.x0, tk.x1 ?? tk.x); else sheet.setHighlight(null);
+    if (L && L.page === n) sheet.setHighlight(L.y0, L.y1); else sheet.setHighlight(null);
   } else sheet.setHighlight(null);
 }
 
@@ -1649,7 +1649,7 @@ function onPos(pos, predicted) {
     if (target === S.page + 1 || !predicted) liveGo(target, 'auto');
   } else {
     const L = S.live.index.lines[tk.line];
-    if (L && L.page === S.page) book.top.setHighlight(L.y0, L.y1, L.x0, tk.x1 ?? tk.x);
+    if (L && L.page === S.page) book.top.setHighlight(L.y0, L.y1);
   }
   refreshCueStates(true, predicted ? 0 : (S.live.lastJump || 0));
 }
