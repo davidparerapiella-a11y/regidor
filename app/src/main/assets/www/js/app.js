@@ -2,7 +2,7 @@
 import * as db from './db.js';
 import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, pageSize, textLooksValid, TEXT_VERSION } from './pdfdoc.js';
 import { ocrCanvas } from './ocr.js';
-import { Sheet, CUE_TYPES, TYPE_KEYS, ACTIONS, FX_KINDS, isIntervalAction, isJump, cueLabel } from './sheet.js';
+import { Sheet, CUE_TYPES, TYPE_KEYS, ACTIONS, FX_KINDS, isIntervalAction, isJump, cueLabel, setPaper } from './sheet.js';
 import { Book } from './book.js';
 import { buildIndex, readingOrder, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, WhisperEngine, hasWhisper, whisperStatus, WHISPER_MODEL_URL, AINA_MODEL_URL, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
 import { SyncHub, qrSvg, QrScanner } from './sync.js';
@@ -40,7 +40,7 @@ const S = {
 
 const PREF_DEFAULTS = {
   deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, turnEarly: 5, predict: true, autoFallback: false, lostSecs: 12, standbyWords: 12,
-  voiceModel: 'aina', micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, noiseFilter: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
+  paper: 'blanc', clockStyle: 'b', voiceModel: 'aina', micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, noiseFilter: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
 };
 
 const hub = new SyncHub();
@@ -184,10 +184,10 @@ function workCard(w, idx, count) {
     thumb,
     el('div', { class: 'info' },
       el('div', { style: 'display:flex;align-items:flex-start;gap:10px' }, el('h3', { style: 'flex:1' }, w.title), pin),
-      el('div', { class: 'tags' },
+      el('div', { class: 'tags', hidden: st.cls === 'ok' },
         el('span', { class: 'tag ' + (w.kind === 'scan' ? 'scan' : 'text') }, w.kind === 'scan' ? 'Escanejat · OCR' : 'PDF amb text'),
         el('span', { class: 'tag ' + st.cls }, st.txt)),
-      el('div', { class: 'meta' }, `${w.pages} pàgines · ${w.cues.length} cues` + (w.lastPage > 1 ? ` · última pàg. ${w.lastPage}` : '')),
+      el('div', { class: 'meta' }, `${w.pages} pàgines, ${w.cues.length} ${w.cues.length === 1 ? 'cue' : 'cues'}` + (w.lastPage > 1 ? `. Vas quedar a la ${w.lastPage}` : '')),
       prog,
       S.reorder
         ? el('div', { class: 'acts' },
@@ -196,7 +196,7 @@ function workCard(w, idx, count) {
         : el('div', { class: 'acts' },
           el('button', { class: 'btn', onclick: () => openWork(w.id, 'edit') }, 'Edita'),
           ckButton(w),
-          el('button', { class: 'btn pri', onclick: () => openWork(w.id, 'live') }, 'Live'),
+          el('button', { class: 'btn pri', onclick: () => openWork(w.id, 'live') }, 'Directe'),
           el('button', { class: 'ib', 'aria-label': 'Més opcions', onclick: () => workMenu(w) }, svgUse('i-more')))));
   drawThumb(w, thumb);
   return card;
@@ -725,7 +725,7 @@ function buildPalette() {
   for (const k of TYPE_KEYS) {
     const t = CUE_TYPES[k];
     const b = el('button', { 'data-type': k, 'aria-label': t.name },
-      el('span', { class: 'pv' + (t.action ? ' act' : ''), style: `background:${t.color}` }, el('i', {}, 'GO'), t.action ? 'TELÓ' : k), t.short);
+      el('span', { class: 'stk pv' + (t.action ? ' act' : ''), style: `--c:${t.color}` }, el('span', { class: 'go' }, t.jump ? 'SALT' : 'GO'), el('span', {}, t.action ? 'TELÓ' : t.jump ? '➜' : k)), t.short);
     pal.append(b);
   }
   pal.onpointerdown = (e) => {
@@ -736,7 +736,7 @@ function buildPalette() {
     let ghost = null;
     const move = (ev) => {
       if (!ghost && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 8) {
-        ghost = el('div', { class: 'stk ghost-stk', style: `--c:${CUE_TYPES[type].color};--r:-3deg` }, el('span', { class: 'go' }, 'GO'), el('span', {}, cueLabel({ type, num: nextNum(type) })));
+        ghost = el('div', { class: 'stk ghost-stk' + (CUE_TYPES[type].action ? ' act' : ''), style: `--c:${CUE_TYPES[type].color}` }, el('span', { class: 'go' }, CUE_TYPES[type].jump ? 'SALT' : 'GO'), el('span', {}, cueLabel({ type, num: nextNum(type) })));
         document.body.append(ghost);
       }
       if (ghost) { ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px'; }
@@ -814,7 +814,7 @@ function bindEditPointer() {
     st = { x: e.clientX, y: e.clientY, r, stk, moved: false, id: e.pointerId };
     if (stk) {
       const c = S.work.cues.find((q) => q.id === stk.dataset.id);
-      if (c) { st.cue = c; st.ox = c.x; st.oy = c.y; }
+      if (c) { st.cue = c; st.ox = parseFloat(stk.style.left) / editSheet.W; st.oy = c.y; }
     }
     sh.setPointerCapture(e.pointerId);
   });
@@ -836,7 +836,8 @@ function bindEditPointer() {
     if (!st || e.pointerId !== st.id) return;
     const s = st; st = null;
     if (s.cue) {
-      if (s.moved) { saveWork(); updateRef(); decorateEdit(editSheet, S.page); } else openCueEditor(s.cue.id);
+      // canviada de línia: la paraula triada ja no val
+      if (s.moved) { if (s.cue.at && Math.abs(s.cue.y - s.oy) > 0.008) delete s.cue.at; saveWork(); renderWordPicker(s.cue); updateRef(); decorateEdit(editSheet, S.page); } else openCueEditor(s.cue.id);
       return;
     }
     const dx = e.clientX - s.x, dy = e.clientY - s.y;
@@ -896,8 +897,37 @@ function openCueEditor(id) {
   // efectes: fum o pirotècnia (tornar-lo a tocar el treu)
   if (fx) acts.replaceChildren(...Object.entries(FX_KINDS).map(([k, name]) => el('button', { class: c.kind === k ? 'on' : '', onclick: () => { pushUndo(); if (c.kind === k) delete c.kind; else c.kind = k; saveWork(); openCueEditor(id); } }, name)));
   if (act) acts.replaceChildren(...ACTIONS.map((a) => el('button', { class: a === c.num ? 'on' : '', onclick: () => { pushUndo(); c.num = a; saveWork(); openCueEditor(id); } }, a)));
+  renderWordPicker(c);
   updateRef();
   decorateEdit(editSheet, S.page);
+}
+
+// ---- la paraula exacta que activa el GO ----
+// índex del guió per a l'editor (en ordre de pàgina); es refà si es llegeixen més pàgines
+function editIndex() {
+  const n = Object.keys(S.texts).length;
+  if (!S.edit.idx || S.edit.idxOf !== S.texts || S.edit.idxN !== n) { S.edit.idx = buildIndex(S.texts, S.work.pages); S.edit.idxOf = S.texts; S.edit.idxN = n; }
+  return S.edit.idx;
+}
+function renderWordPicker(c, line = null) {
+  const box = $('#ce-word'), I = isJump(c) ? null : editIndex();
+  box.hidden = !I || !I.tokens.length;
+  if (box.hidden) return;
+  const cur = cueAnchor(I, c).idx, tk = I.tokens[cur];
+  const spoken = (i, d) => { for (i += d; i >= 0 && i < I.lines.length; i += d) if (I.lines[i].words.length) return i; return -1; };
+  const li = line ?? tk.line, L = I.lines[li], pg = L.pdf ?? L.page;
+  const src = (S.texts[pg] || []).find((q) => Math.abs(q.y0 - L.y0) < 1e-6 && Math.abs(q.x0 - L.x0) < 1e-6);
+  if (!src) { box.hidden = true; return; }
+  const raw = src.words && src.words.length ? src.words : src.t.split(/\s+/).map((t) => ({ t, x0: src.x0, x1: src.x1 }));
+  const said = new Set(L.words.map((k) => I.tokens[k].wi));
+  const nav = (d, icon, name) => { const to = spoken(li, d); const ok = to >= 0 && Math.abs((I.lines[to].pdf ?? I.lines[to].page) - c.page) <= 1; return el('button', { class: 'ib', 'aria-label': name, disabled: !ok, onclick: () => renderWordPicker(c, to) }, svgUse(icon)); };
+  box.replaceChildren(
+    el('div', { class: 'cw-h' }, el('span', {}, c.at ? 'El GO salta en sentir aquesta paraula' : 'El GO salta al final de la línia. Toca una paraula per canviar-ho'),
+      c.at ? el('button', { class: 'btn sm', onclick: () => { pushUndo(); delete c.at; saveWork(); openCueEditor(c.id); } }, 'Final de línia') : null,
+      nav(-1, 'i-upw', 'Línia anterior'), nav(1, 'i-down', 'Línia següent')),
+    el('div', { class: 'cw-l' }, ...raw.map((w, i) => (said.has(i)
+      ? el('button', { class: li === tk.line && tk.wi === i ? 'on' : '', style: `--c:${CUE_TYPES[c.type].color}`, onclick: () => { pushUndo(); c.at = { page: pg, y: (L.y0 + L.y1) / 2, i, t: w.t, x0: w.x0, x1: w.x1, y0: L.y0, y1: L.y1 }; saveWork(); openCueEditor(c.id); } }, w.t)
+      : el('span', {}, w.t)))));
 }
 function updateRef() {
   const c = S.work.cues.find((q) => q.id === S.edit.selected);
@@ -913,8 +943,8 @@ function updateRef() {
     if (clash) ref.append(el('div', { class: 'warn' }, `⚠ A QLab, ${cueLabel(c)} i ${cueLabel(clash)} serien el mateix cue «${qn}». Canvia el número d’un dels dos.`));
   }
   if (t && isJump(c)) ref.append('Es llegeix fins a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'), ' i llavors salta.');
-  else if (t) ref.append('Entra a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'));
-  else ref.append(S.work.kind === 'scan' && S.work.textPages < S.work.pages ? 'El text d’aquesta pàgina encara s’està llegint (OCR).' : 'No hi ha text en aquesta posició: el mode automàtic farà servir la línia més propera.');
+  else if (t && $('#ce-word').hidden) ref.append('Entra a la línia: ', el('b', {}, '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»'));
+  else if (!t) ref.append(S.work.kind === 'scan' && S.work.textPages < S.work.pages ? 'El text d’aquesta pàgina encara s’està llegint (OCR).' : 'No hi ha text en aquesta posició: el mode automàtic farà servir la línia més propera.');
 }
 function duplicates() {
   const seen = new Map(), dup = new Set();
@@ -982,6 +1012,8 @@ function bindEditUi() {
 // ---------------- LIVE ----------------
 let clockTimer, wakeLock;
 function enterLive() {
+  applyLook();
+  const old = $('.toast'); if (old) old.hidden = true;   // cap avís de la biblioteca sobre el guió
   show('live');
   // el model de veu es va carregant mentre mires el guió: l'automàtic arrencarà a l'instant
   if (useWhisper()) { try { const st = whisperStatus(); if (st && st.ready) window.RegidorNative.whisperPreload(S.prefs.voiceModel); } catch (e) { /* res */ } }
@@ -1110,7 +1142,7 @@ function renderNext(list, pos) {
   const near = left != null && left <= S.prefs.standbyWords;
   const key = group.map((a) => a.cue.id + (a.cue.desc || '') + a.cue.num + (a.cue.kind || '')).join('|') + (near ? '·n' : '') + (left != null ? '·c' : '');
   // el compte de paraules canvia sovint: només el text, sense refer la barra
-  const countTxt = left == null ? '' : left <= 1 ? 'ara' : `en ${left} par.`;
+  const countTxt = left == null ? '' : left <= 1 ? 'ara' : `${left} par.`;
   if (key === S.live.nextKey) { const ci = box.querySelector('.nx i'); if (ci && ci.textContent !== countTxt) ci.textContent = countTxt; return; }
   S.live.nextKey = key;
   if (!group.length) { box.classList.remove('many'); box.replaceChildren(el('span', { class: 'nx-empty' }, 'Cap cue més')); return; }
@@ -1182,7 +1214,8 @@ const ORD = ['', '1r', '2n', '3r', '4t', '5è'];
 function renderClock() {
   if (S.view !== 'live') return;
   const now = new Date();
-  $('#lc-now').textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+  $('#lc-now').replaceChildren(el('span', {}, `${pad2(now.getHours())}:${pad2(now.getMinutes())}`, el('small', {}, `:${pad2(now.getSeconds())}`)));
+  drawShowLine();
   const c = showClock(), btn = $('#lc-count');
   let k = '', v = '', over = false;
   if (c.ph === 'pre') {
@@ -1193,6 +1226,33 @@ function renderClock() {
   else if (c.ph === 'int') { const d = c.t0 + (S.prefs.intervalMin || 15) * 60e3 - Date.now(); over = d < 0; k = 'ENTREACTE'; v = (over ? '+' : '') + fmtDur(d); }
   btn.dataset.ph = c.ph; btn.classList.toggle('over', over);
   $('#lc-k').textContent = k; $('#lc-v').textContent = v;
+}
+// Línia de la funció: tota l'obra d'esquerra a dreta, amb cada cue del seu color i on som ara
+function drawShowLine() {
+  const cv = $('#lv-line'), I = S.live.index, f = S.live.follower;
+  if (!cv.clientWidth || !I || !f) return;
+  const r = Math.min(window.devicePixelRatio || 1, 2.5), W = cv.clientWidth, H = cv.clientHeight, n = I.tokens.length;
+  if (cv.width !== Math.round(W * r)) { cv.width = Math.round(W * r); cv.height = Math.round(H * r); }
+  const g = cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
+  const x = (i) => 14 + (W - 28) * Math.max(0, Math.min(1, i / n)), pos = Math.max(f.pos, 0), y = H / 2 + 1;
+  // un tros per acte: es talla on hi ha entreacte
+  let a = 0; const seg = [];
+  for (let i = 0; i < n; i++) if (I.tokens[i].waitAfter === 'blank') { seg.push([a, i]); a = i + 1; }
+  seg.push([a, n]);
+  for (const [p, q] of seg) {
+    g.fillStyle = '#2B3D50'; g.fillRect(x(p), y - 1.5, Math.max(1, x(q) - x(p) - (q < n ? 7 : 0)), 3);
+    if (pos > p) { g.fillStyle = '#7C93A8'; g.fillRect(x(p), y - 1.5, x(Math.min(pos, q)) - x(p), 3); }
+  }
+  for (const c of S.live.anchors) {
+    if (!S.prefs.visible.includes(c.cue.type)) continue;
+    g.globalAlpha = c.idx <= pos ? 0.35 : 1; g.fillStyle = CUE_TYPES[c.cue.type].color; g.fillRect(Math.round(x(c.idx)) - 1.5, y - 7, 3, 14);
+  }
+  g.globalAlpha = 1; g.fillStyle = '#FFC857'; const px = x(pos);
+  g.beginPath(); g.moveTo(px - 6, 0); g.lineTo(px + 6, 0); g.lineTo(px, 7); g.fill(); g.fillRect(px - 1, 5, 2, H - 6);
+}
+function applyLook() {
+  setPaper(S.prefs.paper || 'blanc');
+  const v = $('#v-live'); v.classList.remove('ck-a', 'ck-b', 'ck-c'); v.classList.add('ck-' + (S.prefs.clockStyle || 'b')); v.dataset.paper = S.prefs.paper || 'blanc';
 }
 // el seguiment avisa: ha sentit text de l'obra / ha arribat a l'entreacte
 function clockOnAccept() {
@@ -1205,7 +1265,9 @@ function clockOnWait() {
   if (f) f.idleWait();
   if (c.ph === 'act' && f && f.wait && f.wait.kind === 'blank' && Date.now() - S.live.lastAccept > 8000) setClock('int');
 }
+function paperUi() { document.querySelectorAll('#lc-paper button').forEach((b) => b.classList.toggle('on', b.dataset.p === (S.prefs.paper || 'blanc'))); }
 function openClockMenu() {
+  paperUi();
   const c = showClock();
   $('#lc-start').value = S.prefs.showStart || '';
   $('#lc-int').value = S.prefs.intervalMin || 15;
@@ -1623,6 +1685,8 @@ function refreshCueStates(fire, jump = 0) {
   // si fa estona que no es confirma res, com a molt 4 paraules per davant
   const sure = S.live.track === 'ok' && Date.now() - S.live.lastAccept < 7000;
   const pos = Math.max(f.pos, Math.min(S.live.vpos ?? -1, f.pos + (sure ? 22 : 4)));
+  // paraula triada a mà: ha de saltar en sentir-la; la previsió només hi compensa el retard de transcriure (2 paraules)
+  const reach = (a) => (a.cue.at ? Math.min(pos, f.pos + 2) : pos);
   // QLab: només amb la posició confirmada (la prevista només serveix per a la pantalla)
   // (si la confirmació arriba massa tard o amb un salt de text, ja no s'envia: millor no disparar que disparar tard)
   if (fire && S.live.qlabWait && S.live.qlabWait.size) {
@@ -1637,7 +1701,7 @@ function refreshCueStates(fire, jump = 0) {
     for (const [id, t] of S.live.qlabWait) if (Date.now() - t > 8000) S.live.qlabWait.delete(id);
   }
   // si d'un sol cop passem més d'un cue (salt de text), no els disparem: es marquen com a saltats
-  const crossing = fire ? S.live.anchors.filter((a) => a.idx <= pos && !S.live.fired.has(a.cue.id)) : [];
+  const crossing = fire ? S.live.anchors.filter((a) => a.idx <= reach(a) && !S.live.fired.has(a.cue.id)) : [];
   // (cues simultanis —mateixa línia— sí que es disparen junts)
   const span = crossing.length ? crossing[crossing.length - 1].idx - crossing[0].idx : 0;
   const skipped = fire && (jump > 60 || span > 25);
@@ -1645,7 +1709,7 @@ function refreshCueStates(fire, jump = 0) {
   const states = new Map();
   let standby = null, after = null;
   for (const a of S.live.anchors) {
-    if (a.idx <= pos) {
+    if (a.idx <= reach(a)) {
       if (!S.live.fired.has(a.cue.id)) {
         S.live.fired.add(a.cue.id);
         if (fire && !skipped) goCue(a.cue, a.idx > f.pos, f.pos - a.idx);
@@ -1669,7 +1733,7 @@ function refreshCueStates(fire, jump = 0) {
     sb.replaceChildren(el('span', { style: `color:${CUE_TYPES[standby.cue.type].color}` }, cueLabel(standby.cue)));
     sbd.textContent = (left <= S.prefs.standbyWords ? `en ${left} paraules` : `pàg. ${standby.cue.page}`) + (standby.cue.desc ? ' · ' + standby.cue.desc : '') + (after ? ` · després ${cueLabel(after.cue)}` : '');
   } else { sb.textContent = '—'; sbd.textContent = ''; }
-  renderNext(S.live.anchors.filter((a) => a.idx > pos && !S.live.fired.has(a.cue.id) && S.prefs.visible.includes(a.cue.type)), pos);
+  renderNext(S.live.anchors.filter((a) => a.idx > reach(a) && !S.live.fired.has(a.cue.id) && S.prefs.visible.includes(a.cue.type)), pos);
   const nc = $('#la-now');
   const active = S.live.nowCue && Date.now() - S.live.nowAt < 6000;
   nc.classList.toggle('go', !!active);
@@ -1828,6 +1892,7 @@ function bindLiveUi() {
   $('#lc-reset').onclick = () => { setClock('pre', 1); $('#dlg-clock').close(); };
   $('#lc-listen').onclick = () => { setListenPaused(!S.live.paused); $('#dlg-clock').close(); };
   $('#lc-exit2').onclick = () => { $('#dlg-clock').close(); exitLive(); };
+  $('#lc-paper').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; S.prefs.paper = b.dataset.p; savePrefs(); applyLook(); paperUi(); if (book && S.view === 'live') livePaint(); };
   $('#lc-check').onclick = () => { $('#dlg-clock').close(); openChecklist(S.work.id, showClock().ph === 'int' ? 'int' : 'pre'); };
   $('#lv-sync').onclick = () => {
     if (hub.role === 'follower' && !S.live.following) { S.live.following = true; updateBanner(); if (S.remote && S.remote.hash === S.work.hash) liveGo(remoteSheet(), 'sync'); updateLiveHeader(); }
@@ -2096,6 +2161,12 @@ function bindSyncUi() {
 }
 
 // ---------------- CONFIGURACIÓ ----------------
+function setTab(t) {
+  S.setTab = t;
+  document.querySelectorAll('#set-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
+  document.querySelectorAll('#dlg-settings [data-tab]').forEach((c) => { c.style.display = c.dataset.tab === t ? '' : 'none'; });
+  $('#dlg-settings .dlg-b').scrollTop = 0;
+}
 async function openSettings() {
   const p = S.prefs;
   $('#st-name').value = p.deviceName;
@@ -2139,6 +2210,7 @@ async function openSettings() {
   qlabStatusUi();
   $('#st-upd-go').hidden = !(updateInfo && updateInfo.available);
   settingsUpdateUi(false);
+  setTab(S.setTab || 'veu');
   $('#dlg-settings').showModal();
 }
 
@@ -2317,6 +2389,7 @@ function qlabStatusUi() {
 
 function bindSettingsUi() {
   $('#btn-settings').onclick = () => openSettings();
+  $('#set-tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) setTab(b.dataset.t); };
   const P = S.prefs;
   $('#st-name').oninput = (e) => { S.prefs.deviceName = e.target.value.trim(); hub.name = S.prefs.deviceName || hub.name; savePrefs(); };
   $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); refreshMics(); whisperUi(); engineRows(); };
@@ -2483,7 +2556,7 @@ async function init() {
     const dlg = document.querySelector('dialog[open]');
     if (dlg) { dlg.close(); return true; }
     if (S.view === 'live') {
-      if (S.live.hidden) setHidden(false); else toast('Per sortir del live, toca «Surt».');
+      if (S.live.hidden) setHidden(false); else toast('Per sortir del directe, toca «Surt».');
       return true;
     }
     if (S.view === 'edit') { show('lib'); loadWorks(); return true; }

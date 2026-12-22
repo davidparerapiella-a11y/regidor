@@ -1,10 +1,10 @@
 // Service worker: tota l'app funciona sense connexió un cop instal·lada
-const VERSION = 'regidor-v1.25.0';
+const VERSION = 'regidor-v1.26.0';
 const MODEL_CACHE = 'regidor-models';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/pdfdoc.js', 'js/ocr.js', 'js/sheet.js', 'js/book.js', 'js/auto.js', 'js/sync.js', 'js/qlab.js', 'js/update.js',
-  'lib/pdf.min.mjs', 'lib/pdf.worker.min.mjs', 'lib/fflate.mjs', 'lib/qrcode.js', 'lib/jsQR.js', 'lib/vosk.js',
+  'lib/atkinson-next.woff2', 'lib/barlow-xifres.woff2', 'lib/pdf.min.mjs', 'lib/pdf.worker.min.mjs', 'lib/fflate.mjs', 'lib/qrcode.js', 'lib/jsQR.js', 'lib/vosk.js',
   'lib/tesseract/tesseract.min.js', 'lib/tesseract/worker.min.js',
   'lib/tesseract/core/tesseract-core-lstm.wasm.js', 'lib/tesseract/core/tesseract-core-simd-lstm.wasm.js', 'lib/tesseract/core/tesseract-core-relaxedsimd-lstm.wasm.js',
   'lib/tesseract/lang/cat.traineddata.gz',

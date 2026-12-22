@@ -25,6 +25,9 @@ export function cueLabel(c) {
   return `${c.type} ${c.num}`;
 }
 
+// paper del directe: el blanc pur enlluerna en una cabina a les fosques
+let paper = 'blanc';
+export function setPaper(p) { paper = p; }
 export class Sheet {
   constructor(extraClass = '') {
     this.el = document.createElement('div');
@@ -64,20 +67,27 @@ export class Sheet {
     const ctx = this.canvas.getContext('2d', { alpha: false });
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    if (src) ctx.drawImage(src, 0, 0, this.canvas.width, this.canvas.height);
+    if (!src) return;
+    ctx.drawImage(src, 0, 0, this.canvas.width, this.canvas.height);
+    if (this.el.classList.contains('edit') || paper === 'blanc') return;
+    // es tenyeix un sol cop en dibuixar la pàgina: passar-la no costa més
+    if (paper === 'fosc') { ctx.globalCompositeOperation = 'difference'; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, this.canvas.width, this.canvas.height); }
+    ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = paper === 'fosc' ? '#D9C7A3' : '#EBDFC8'; ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    if (paper === 'fosc') { ctx.globalCompositeOperation = 'lighten'; ctx.fillStyle = '#141B22'; ctx.fillRect(0, 0, this.canvas.width, this.canvas.height); }
+    ctx.globalCompositeOperation = 'source-over';
   }
 
   blank(page) {
     this.src = null; this.page = page;
     const ctx = this.canvas.getContext('2d', { alpha: false });
-    ctx.fillStyle = '#f4f1ea';
+    ctx.fillStyle = this.el.classList.contains('edit') || paper === 'blanc' ? '#f4f1ea' : paper === 'fosc' ? '#141B22' : '#E2D6BF';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
   }
 
   // cues: llista de cues d'aquesta pàgina
   renderCues(cues, opts = {}) {
     const { visible = null, selectedId = null, states = null, label = null, standbyId = null, targets = null } = opts;
-    const fs = Math.max(10, Math.min(18, this.W * 0.022));
+    const fs = Math.max(10, Math.min(17, this.W * 0.0205));
     const frag = document.createDocumentFragment();
     for (const c of cues) {
       if (visible && !visible.has(c.type)) continue;
@@ -95,13 +105,20 @@ export class Sheet {
       d.style.left = (c.x * this.W) + 'px';
       d.style.top = (c.y * this.H) + 'px';
       d.style.fontSize = fs + 'px';
-      d.style.setProperty('--r', (c.rot || 0) + 'deg');
       const go = document.createElement('span');
       go.className = 'go'; go.textContent = t.jump ? 'SALT' : 'GO';
       const lb = document.createElement('span');
       lb.textContent = label ? label(c) : cueLabel(c);
       d.append(go, lb);
       frag.append(d);
+    }
+    // la paraula exacta que activa cada GO, marcada al text
+    for (const c of cues) {
+      if (!c.at || c.at.page !== c.page || (visible && !visible.has(c.type))) continue;
+      const m = document.createElement('div');
+      m.className = 'wm' + (c.id === selectedId ? ' sel' : ''); m.dataset.w = c.id;
+      m.style.cssText = `--c:${(CUE_TYPES[c.type] || CUE_TYPES.LX).color};left:${c.at.x0 * this.W - 3}px;top:${c.at.y0 * this.H - 1}px;width:${(c.at.x1 - c.at.x0) * this.W + 6}px;height:${(c.at.y1 - c.at.y0) * this.H + 3}px`;
+      frag.append(m);
     }
     // on continua el text després d'un salt: «⤷ de pàg. 3» al marge esquerre
     for (const tg of targets || []) {
@@ -114,11 +131,25 @@ export class Sheet {
       frag.append(m);
     }
     this.layer.replaceChildren(frag);
-    // que cap sticker surti de la pàgina
-    if (this.W) for (const d of this.layer.children) {
-      const w = d.offsetWidth;
-      const left = parseFloat(d.style.left);
-      if (left + w > this.W - 2) d.style.left = Math.max(0, this.W - w - 2) + 'px';
+    this.arrange(cues);
+  }
+
+  // Les cues del marge dret van en columna, alineades a la vora (com les pestanyes d'un llibre de regidor);
+  // les que has posat a mig text es queden on són. Dues a la mateixa línia, una al costat de l'altra.
+  arrange(cues) {
+    if (!this.W) return;
+    const at = new Map(cues.map((c) => [c.id, c])), put = [];
+    for (const d of [...this.layer.querySelectorAll('.stk')].reverse()) {
+      const c = at.get(d.dataset.id), w = d.offsetWidth, h = d.offsetHeight; let t = parseFloat(d.style.top);
+      const edge = this.W - w - 5, column = c && c.x > 0.62;
+      let l = column ? edge : Math.max(0, Math.min(edge, parseFloat(d.style.left)));
+      for (let k = 0; k < put.length; k++) {
+        const q = put[k];
+        if (Math.abs(q.t - t) >= h + 3 || l >= q.l + q.w + 3 || l + w + 3 <= q.l) continue;
+        // línies seguides: la de dalt puja una mica; mateixa línia: al costat
+        if (q.t - t > h * 0.35) { t = q.t - h - 3; k = -1; } else { l = q.l - w - 5; k = -1; if (l < 0) { l = 0; break; } }
+      }
+      d.style.left = l + 'px'; d.style.top = t + 'px'; put.push({ l, t, w });
     }
   }
 

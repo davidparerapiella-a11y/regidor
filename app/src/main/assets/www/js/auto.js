@@ -156,8 +156,8 @@ export function buildIndex(texts, pageCount, sheets = null) {
         else if (/^\s*(ESCENA|ACTE|QUADRE|PR[OÒ]LEG|EP[IÍ]LEG|PRIMER|SEGON|TERCER|PRIMERA|SEGONA|TERCERA)\b/u.test(L.t)) newTurn = true;
         continue;
       }
-      for (const w of words) {
-        const raw = w.t;
+      for (let wi = 0; wi < words.length; wi++) {
+        const w = words[wi], raw = w.t;
         if (w.it) { newTurn = true; continue; }   // en cursiva: acotació
         if (skipName > 0) { skipName--; const o2 = (raw.match(/\(/g) || []).length; if (o2 && !/\)/.test(raw)) depth = 1; continue; }
         const opens = (raw.match(/\(/g) || []).length;
@@ -173,7 +173,7 @@ export function buildIndex(texts, pageCount, sheets = null) {
           if (newTurn && ti > 0) { turn++; newTurn = false; }
           if (wait && ti > 0) tokens[ti - 1].waitAfter = wait;
           wait = '';
-          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, pdf, line: li, x, x1: w.x1, turn, b: w.b ? 1 : 0 });
+          tokens.push({ w: piece, p: phon(piece), s: isStrong(piece), page: n, pdf, line: li, wi, x, x1: w.x1, turn, b: w.b ? 1 : 0 });
           if (entry.first < 0) entry.first = ti;
           entry.last = ti;
           entry.words.push(ti);
@@ -194,6 +194,18 @@ export function buildIndex(texts, pageCount, sheets = null) {
 // Índex de paraula a partir del qual "entra" un cue
 export function cueAnchor(index, cue, sheet = 0) {
   const { tokens, lines } = index;
+  // paraula triada a mà: el GO entra exactament aquí
+  if (cue.at) {
+    let li = -1, dd = 0.012;
+    for (let i = 0; i < lines.length; i++) if ((lines[i].pdf ?? lines[i].page) === cue.at.page) { const d = Math.abs((lines[i].y0 + lines[i].y1) / 2 - cue.at.y); if (d < dd) { dd = d; li = i; } }
+    if (li >= 0) {
+      const said = normWords(cue.at.t), ws = lines[li].words;
+      const hit = ws.filter((k) => tokens[k].wi === cue.at.i && said.includes(tokens[k].w));
+      // (si el text de la pàgina s'ha tornat a llegir i ha canviat d'ordre, la mateixa paraula dins la línia)
+      const any = hit.length ? hit : ws.filter((k) => said.includes(tokens[k].w));
+      if (any.length) return { idx: any[any.length - 1], line: li };
+    }
+  }
   let best = -1, bd = Infinity;
   for (let i = 0; i < lines.length; i++) {
     const L = lines[i];

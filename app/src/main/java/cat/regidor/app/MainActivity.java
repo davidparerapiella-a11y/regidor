@@ -200,6 +200,7 @@ public class MainActivity extends Activity {
         if (l.endsWith(".png")) return "image/png";
         if (l.endsWith(".svg")) return "image/svg+xml";
         if (l.endsWith(".jpg") || l.endsWith(".jpeg")) return "image/jpeg";
+        if (l.endsWith(".woff2")) return "font/woff2";
         if (l.endsWith(".wasm")) return "application/wasm";
         if (l.endsWith(".md")) return "text/plain";
         return "application/octet-stream";

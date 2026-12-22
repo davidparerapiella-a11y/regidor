@@ -72,7 +72,7 @@
     <span class="grow"></span>
     <button class="ib" id="ed-list" aria-label="Llista de cues"><svg><use href="#i-list"/></svg></button>
     <button class="ib" id="ed-undo" aria-label="Desfés"><svg><use href="#i-undo"/></svg></button>
-    <button class="btn pri" id="ed-live">Live</button>
+    <button class="btn pri" id="ed-live">Directe</button>
   </header>
   <main class="stage" id="ed-stage"></main>
   <footer class="ed-foot">
@@ -82,9 +82,10 @@
       <label style="width:80px" id="ce-num-l"><span id="ce-num-t">Número</span><input class="inp" id="ce-num" inputmode="decimal" autocomplete="off"></label>
       <div class="ce-acts" id="ce-acts" hidden></div>
       <div class="ce-jump" id="ce-jump" hidden><span id="ce-jump-t"></span><button class="btn" id="ce-jump-pick">Tria on continua</button><button class="btn" id="ce-jump-go" hidden>Ves-hi</button></div>
+      <div class="ce-word" id="ce-word" hidden></div>
       <label style="flex:1;min-width:160px">Descripció<input class="inp" id="ce-desc" autocomplete="off" placeholder="p. ex. Fosc lent 5 s"></label>
-      <button class="ib" id="ce-del" aria-label="Elimina el cue" style="color:#FF8A8A"><svg><use href="#i-trash"/></svg></button>
-      <button class="ib" id="ce-ok" aria-label="Fet"><svg><use href="#i-check"/></svg></button>
+      <button class="btn danger" id="ce-del">Esborra</button>
+      <button class="btn pri" id="ce-ok">Fet</button>
       <div class="ce-ref" id="ce-ref"></div>
     </div>
     <p class="hint" id="ed-hint">Arrossega un sticker fins a la línia on entra el cue, o toca un tipus i després toca la pàgina. Llisca a esquerra o dreta per canviar de pàgina.</p>
@@ -112,6 +113,7 @@
     <button class="cb-count" id="lc-count" data-ph="pre"><span class="k" id="lc-k">INICI</span><span class="v" id="lc-v">--:--</span></button>
     <button class="cb-page" id="lc-page">1 / 1</button>
   </header>
+  <canvas class="sline" id="lv-line" aria-hidden="true"></canvas>
   <div class="banner" id="lv-banner" hidden></div>
   <main class="stage" id="lv-stage"><button class="track" id="lv-track" hidden data-state="search"><span class="tdot"></span><span>Buscant…</span></button></main>
   <button class="show-ui" id="lv-show" hidden aria-label="Mostra els controls"><svg><use href="#i-unfull"/></svg></button>
@@ -157,34 +159,37 @@
 <!-- ============ DIÀLEGS ============ -->
 <dialog id="dlg-settings"><div class="dlg">
   <div class="dlg-h"><h2>Configuració</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
+  <div class="seg set-tabs" id="set-tabs"><button data-t="veu">Seguiment de veu</button><button data-t="qlab">QLab</button><button data-t="disp">Aquesta tauleta</button></div>
   <div class="dlg-b">
-    <div class="card">
+    <div data-tab="disp" class="card">
       <span class="cap">Aquest dispositiu</span>
       <label class="row">Nom<input class="inp" id="st-name" placeholder="Tauleta cabina"></label>
-      <label class="row" id="st-volkeys-row" hidden>Botons de volum passen pàgina al live (− endavant, + enrere)<input type="checkbox" id="st-volkeys"></label>
+      <label class="row" id="st-volkeys-row" hidden>Botons de volum passen pàgina al directe (− endavant, + enrere)<input type="checkbox" id="st-volkeys"></label>
       <div class="row">Stickers que veig en aquest dispositiu<button class="btn sm" id="st-filter">Tria</button></div>
     </div>
-    <div class="card">
-      <span class="cap">Mode automàtic</span>
-      <label class="row">Motor de reconeixement
-        <select class="inp" id="st-engine"><option value="whisper" id="st-eng-whisper">Sense connexió (recomanat)</option><option value="google">Google (cal internet)</option><option value="vosk">Vosk (antic, poc precís)</option></select></label>
+    <div data-tab="veu" class="card">
+      <span class="cap">Com segueix l’obra</span>
       <div class="row"><span>Comprova què sent el dispositiu</span><button class="btn sm" id="st-sr-test">Prova el reconeixement</button></div>
       <div class="code" id="st-sr-out" hidden style="font-size:14px;user-select:text;white-space:pre-wrap"></div>
       <label class="row ql-opt" id="st-gain-row" hidden><span><b>Guany automàtic del micròfon</b><small class="hint" style="display:block">Puja sol el volum quan la veu arriba fluixa (tauleta lluny de l’escena, línia baixa). Recomanat sempre activat.</small></span><span class="sw"><input type="checkbox" id="st-gain"><i></i></span></label>
       <label class="row ql-opt" id="st-denoise-row" hidden><span><b>Neteja la veu (micro d’ambient)</b><small class="hint" style="display:block">Treu el soroll de fons (públic, ventilació, música) abans de reconèixer. Amb la línia de la taula no cal. Si veus que segueix pitjor, desactiva-ho.</small></span><span class="sw"><input type="checkbox" id="st-denoise"><i></i></span></label>
+      <label class="row">Passa la pàgina sola<input type="checkbox" id="st-autoturn"></label>
+      <label class="row">Paraules abans del final per passar-la<input class="inp" type="number" min="0" max="40" id="st-turnearly" style="max-width:90px"></label>
+      <label class="row">Paraules abans per avisar d’una cue<input class="inp" type="number" min="3" max="60" id="st-standby" style="max-width:90px"></label>
+      <details class="fins"><summary>Ajustos fins</summary>
+      <label class="row">Motor de reconeixement
+        <select class="inp" id="st-engine"><option value="whisper" id="st-eng-whisper">Sense connexió (recomanat)</option><option value="google">Google (cal internet)</option><option value="vosk">Vosk (antic, poc precís)</option></select></label>
       <label class="row" id="st-vocab-row">Vosk: reconeix només les paraules del guió (recomanat)<input type="checkbox" id="st-vocab"></label>
       <label class="row" id="st-noise-row">Filtre de soroll al micròfon del dispositiu<input type="checkbox" id="st-noise"></label>
       <label class="row">Tolerància
         <select class="inp" id="st-tol"><option value="baixa">Baixa (text exacte)</option><option value="mitjana">Mitjana</option><option value="alta">Alta (improvisen molt)</option></select></label>
       <label class="row" id="st-offline-row" hidden>Prova primer sense connexió (paquet de català d’Android)<input type="checkbox" id="st-offline"></label>
-      <label class="row">Passa la pàgina sol<input type="checkbox" id="st-autoturn"></label>
-      <label class="row">Passa-la abans d’acabar (paraules)<input class="inp" type="number" min="0" max="40" id="st-turnearly" style="max-width:90px"></label>
-      <label class="row">Compensa el retard de Whisper (avança el senyal mentre l’actor parla)<input type="checkbox" id="st-predict"></label>
+      <label class="row">Avança el subratllat mentre l’actor parla<input type="checkbox" id="st-predict"></label>
       <label class="row">Si es perd molta estona, torna a manual (no recomanat)<input type="checkbox" id="st-fallback"></label>
       <label class="row">Segons parlant sense trobar-lo per marcar «Perdut»<input class="inp" type="number" min="3" max="60" id="st-lost" style="max-width:90px"></label>
-      <label class="row">Avís de standby (paraules abans)<input class="inp" type="number" min="3" max="60" id="st-standby" style="max-width:90px"></label>
+      </details>
     </div>
-    <div class="card">
+    <div data-tab="veu" class="card">
       <span class="cap">Entrada d’àudio</span>
       <label class="row">Font
         <select class="inp" id="st-mic"><option value="">Micròfon del dispositiu</option></select></label>
@@ -192,17 +197,17 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-mic-test">Prova el nivell</button><button class="btn sm" id="st-mic-refresh">Busca entrades</button></div>
       <p class="hint">Amb Whisper i Vosk pots triar l’entrada per cable (USB o jack) on hi arriben els micros d’escena. Amb Google, Android fa servir l’entrada activa del sistema: si connectes una interfície USB, normalment l’agafa sola.</p>
     </div>
-    <div class="card">
+    <div data-tab="disp" class="card">
       <span class="cap">Sincronització amb altres dispositius</span>
       <div class="row"><span id="st-sync-state">—</span><button class="btn sm" id="st-sync-open">Obre</button></div>
     </div>
-    <div class="card" id="st-bat-card" hidden>
+    <div data-tab="disp" class="card" id="st-bat-card" hidden>
       <span class="cap">Bateria</span>
       <div class="row"><span id="st-bat">Comprovant…</span><button class="btn sm" id="st-bat-req">Treu les restriccions</button></div>
       <div class="row" id="st-bat-oem-row" hidden><span>Xiaomi: a més, tria «Sense restriccions»</span><button class="btn sm" id="st-bat-oem">Obre-ho</button></div>
       <p class="hint">Perquè el sistema no aturi el micròfon ni l’app durant una funció llarga.</p>
     </div>
-    <div class="card" id="st-wh-card" hidden>
+    <div data-tab="veu" class="card" id="st-wh-card" hidden>
       <span class="cap">Model de veu (sense connexió)</span>
       <div class="row"><span id="st-wh">Comprovant…</span><button class="btn sm" id="st-wh-dl">Descarrega (142 MB)</button></div>
       <div class="meter" id="st-wh-bar" hidden><div></div></div>
@@ -212,13 +217,13 @@
       <button class="btn sm danger" id="st-wh-del" hidden>Esborra l’AINA</button>
       <p class="hint">Model del Projecte AINA (Barcelona Supercomputing Center), llicència CC BY 4.0. Conversió a ONNX: Murmur, de Quico Domingo.</p>
     </div>
-    <div class="card" id="st-vosk-card">
+    <div data-tab="veu" class="card" id="st-vosk-card">
       <span class="cap">Model de català sense connexió (Vosk)</span>
       <div class="row"><span id="st-model">Comprovant…</span><label class="btn sm">Carrega el model (.zip)<input type="file" id="st-model-file" accept=".zip,.gz,.tgz,application/zip,application/gzip" hidden></label></div>
       <p class="hint">Descarrega <b>vosk-model-small-ca-0.4.zip</b> des de alphacephei.com/vosk/models i carrega’l aquí un sol cop.</p>
       <button class="btn sm danger" id="st-model-del" hidden>Esborra el model</button>
     </div>
-    <div class="card">
+    <div data-tab="qlab" class="card">
       <span class="cap">QLab</span>
       <label class="row">Activa la connexió amb QLab<input type="checkbox" id="ql-on"></label>
       <div id="ql-body" style="display:flex;flex-direction:column;gap:8px">
@@ -235,16 +240,16 @@
         <div class="log" id="ql-log"></div>
         <p class="hint" id="ql-bridge-note">Des del navegador cal el pont instal·lat al Mac de QLab (carpeta bridge).</p>
         <p class="hint" id="ql-native-note" hidden>L’app envia OSC per UDP directament a QLab (no cal cap pont). A QLab: Workspace Settings › Network › OSC per UDP, port 53000.</p>
-        <p class="hint">Al Live: mantén premut un sticker per posar-lo en standby. A QLab s’envia només el número (el sticker SQ 9 fa «GO 9»); el nom i les notes es llegeixen de QLab.</p>
+        <p class="hint">Al directe: mantén premut un sticker per posar-lo en standby. A QLab s’envia només el número (el sticker SQ 9 fa «GO 9»); el nom i les notes es llegeixen de QLab.</p>
       </div>
     </div>
-    <div class="card" id="st-upd-card" hidden>
+    <div data-tab="disp" class="card" id="st-upd-card" hidden>
       <span class="cap">Actualitzacions</span>
       <div class="hint" id="st-upd" style="font-size:14px"></div>
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
-      <p class="hint">L’app ho comprova sola en obrir-la (mai durant el live). En actualitzar es conserven els guions i els stickers.</p>
+      <p class="hint">L’app ho comprova sola en obrir-la (mai durant el directe). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.25 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.26 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 
@@ -315,18 +320,19 @@
   </div>
 </div></dialog>
 <dialog id="dlg-clock"><div class="dlg">
-  <div class="dlg-h"><h2>Funció</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
+  <div class="dlg-h"><h2>Rellotge i pantalla</h2><button class="ib ghost" data-close aria-label="Tanca"><svg><use href="#i-x"/></svg></button></div>
   <div class="dlg-b">
     <label class="row">Hora d’inici<input class="inp" type="time" id="lc-start" style="max-width:140px"></label>
     <label class="row">Durada de l’entreacte (minuts)<input class="inp" type="number" min="1" max="120" id="lc-int" style="max-width:90px"></label>
     <p class="hint" id="lc-state"></p>
+    <div class="row"><span>Paper del guió</span><div class="seg" id="lc-paper"><button data-p="blanc">Blanc</button><button data-p="calid">Càlid</button><button data-p="fosc">Fosc</button></div></div>
     <div class="cb-actions">
       <button class="btn" id="lc-act">Comença l’acte ara</button>
       <button class="btn" id="lc-intv">Comença l’entreacte ara</button>
       <button class="btn" id="lc-reset">Torna al compte d’inici</button>
       <button class="btn" id="lc-listen">Pausa l’escolta</button>
       <button class="btn" id="lc-check">Checklist</button>
-      <button class="btn danger" id="lc-exit2">Surt del live</button>
+      <button class="btn danger" id="lc-exit2">Surt del directe</button>
     </div>
   </div>
 </div></dialog>
