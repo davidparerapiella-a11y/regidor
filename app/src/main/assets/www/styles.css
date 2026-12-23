@@ -491,7 +491,7 @@ details.fins[open] summary::after{transform:rotate(225deg)}
 .wm{mix-blend-mode:multiply}#v-live[data-paper=fosc] .wm{mix-blend-mode:normal}
 .cue-editor .ce-min{display:flex;flex-direction:row;align-items:center;gap:8px;font-size:15px;margin-left:8px}.ce-min .inp{width:78px;text-align:center}
 
-.mic-pill{position:absolute;left:50%;top:10px;transform:translateX(-50%);z-index:9;display:flex;align-items:center;gap:9px;min-height:44px;max-width:calc(100% - 24px);padding:6px 18px 6px 14px;border:0;border-radius:22px;font:700 15px/1.25 var(--f);text-align:left;color:#fff;background:#A3221C;box-shadow:0 3px 14px rgba(0,0,0,.35)}
+.mic-pill{position:absolute;left:50%;top:10px;transform:translateX(-50%);z-index:9;display:flex;align-items:center;gap:9px;min-height:44px;width:max-content;max-width:calc(100% - 24px);padding:6px 18px 6px 14px;border:0;border-radius:22px;font:700 15px/1.25 var(--f);text-align:left;color:#fff;background:#A3221C;box-shadow:0 3px 14px rgba(0,0,0,.35)}
 .mic-pill[hidden]{display:none}.mic-pill .tdot{flex:none;width:11px;height:11px;border-radius:50%;background:#fff}
 .mic-pill[data-state=save]{background:#7A4B00}.mic-pill[data-state=ok]{background:#14683F}
 .mic-log{margin:8px 0;padding:0;list-style:none;max-height:260px;overflow:auto;font-size:13px;line-height:1.35}.mic-log li{padding:6px 0;border-top:1px solid var(--line2)}

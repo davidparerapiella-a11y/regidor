@@ -192,6 +192,10 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                 } catch (t: Throwable) { den = null; emit("error", "denoise:" + (t.message ?: t.javaClass.simpleName)) }
             }
             rec = Mic.open(ctx, deviceId)
+            // just quan s'endolla o es desendolla un USB, Android pot trigar un moment a donar cap entrada
+            var tries = 0
+            while (rec == null && tries++ < 6 && running && session.get() == my) { Thread.sleep(300); rec = Mic.open(ctx, deviceId) }
+            if (session.get() != my) return
             if (rec == null) { emit("error", "mic"); return }
             emit("ready", if (loadMs > 300) "loaded:$loadMs" else "")
 

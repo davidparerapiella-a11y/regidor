@@ -1555,7 +1555,7 @@ function micUi() {
   if (mic.bad && mic.bad !== 'save' && !key) mic.okUntil = Date.now() + 4000;
   mic.bad = key;
   const good = !key && Date.now() < mic.okUntil && S.view === 'live';
-  if (good) { txt = 'Micro recuperat'; clearTimeout(mic.okT); mic.okT = setTimeout(micUi, 4100); }
+  if (good) { txt = 'Micro recuperat'; clearTimeout(mic.okT); mic.okT = setTimeout(micUi, mic.okUntil - Date.now() + 50); }
   b.hidden = !(good || (key && mic.off !== key));
   b.dataset.state = good ? 'ok' : key;
   b.lastElementChild.textContent = txt;
