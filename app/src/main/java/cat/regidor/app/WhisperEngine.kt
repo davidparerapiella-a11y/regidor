@@ -4,12 +4,14 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -189,14 +191,8 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                         gtcrn = OfflineSpeechDenoiserGtcrnModelConfig(model = "gtcrn_simple.onnx"), numThreads = 1)))
                 } catch (t: Throwable) { den = null; emit("error", "denoise:" + (t.message ?: t.javaClass.simpleName)) }
             }
-            val minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, SR * 2))
-            if (rec.state != AudioRecord.STATE_INITIALIZED) { emit("error", "mic"); return }
-            if (deviceId > 0 && Build.VERSION.SDK_INT >= 23) {
-                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == deviceId }?.let { rec.setPreferredDevice(it) }
-            }
-            rec.startRecording()
+            rec = Mic.open(ctx, deviceId)
+            if (rec == null) { emit("error", "mic"); return }
             emit("ready", if (loadMs > 300) "loaded:$loadMs" else "")
 
             val n = 512
@@ -208,9 +204,24 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
             var lastLevel = 0L
             var wasSpeaking = false
             var gain = 1f; var lvl = 0.01f
+            var broken = false                      // la lectura falla
+            var routeAt = 0L; var route = ""        // per quin micro entra de debò
+            var zeroSince = 0L; var mute = false; var kickAt = 0L
             while (running && session.get() == my) {
-                val got = rec.read(buf, 0, n)
-                if (got <= 0) { Thread.sleep(10); continue }
+                val r0 = rec
+                val got = if (r0 == null) -1 else r0.read(buf, 0, n)
+                if (got < 0) {
+                    // el micro s'ha mort (USB desendollat, servei d'àudio reiniciat...): el tornem a obrir, sense perdre el model
+                    if (!broken) { broken = true; emit("dead", got.toString()) }
+                    try { r0?.release() } catch (t: Throwable) {}
+                    rec = null
+                    Thread.sleep(250)
+                    if (running && session.get() == my) rec = Mic.open(ctx, deviceId)
+                    routeAt = 0L; zeroSince = 0L
+                    continue
+                }
+                if (got == 0) { Thread.sleep(10); continue }
+                if (broken) { broken = false; emit("reopen", "") }
                 val f = FloatArray(got)
                 var e = 0.0
                 for (i in 0 until got) { val v = buf[i] / 32768f; f[i] = v; e += (v * v).toDouble() }
@@ -219,6 +230,24 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
                     lastLevel = now
                     emit("level", String.format(java.util.Locale.US, "%.2f", minOf(1.0, Math.sqrt(e / got) * 6)))
                 }
+                if (now - routeAt > 1000) {
+                    routeAt = now
+                    val rt = Mic.route(rec)
+                    if (rt != "" && rt != route) { route = rt; emit("route", rt) }
+                }
+                // zero absolut (ni soroll de fons): el micro hi és però no hi arriba res
+                if (e == 0.0) {
+                    if (zeroSince == 0L) zeroSince = now
+                    if (now - zeroSince > 10000) {
+                        if (!mute) { mute = true; emit("mute", "") }
+                        if (now - kickAt > 30000) {
+                            kickAt = now
+                            try { rec?.stop(); rec?.release() } catch (t: Throwable) {}
+                            rec = Mic.open(ctx, deviceId)
+                            continue
+                        }
+                    }
+                } else { zeroSince = 0L; if (mute) { mute = false; emit("sound", "") } }
                 // guany automàtic: el detector de veu gairebé no sent un senyal fluix (tauleta lluny, línia baixa):
                 // mesurat amb una funció real a −26 dB, passava de detectar un 51 % a un 2 % de la veu
                 if (autoGain) {
@@ -332,6 +361,104 @@ class WhisperEngine(private val ctx: Context, private val emit: (String, String)
             }
         }
     }
+}
+
+/** Obrir l'entrada d'àudio i saber quin micro s'està fent servir de debò */
+object Mic {
+    fun external(d: AudioDeviceInfo): Boolean = when (d.type) {
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY -> true
+        else -> false
+    }
+
+    fun inputs(ctx: Context): Array<AudioDeviceInfo> = try {
+        (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager).getDevices(AudioManager.GET_DEVICES_INPUTS)
+    } catch (t: Throwable) { emptyArray() }
+
+    @SuppressLint("MissingPermission")
+    fun open(ctx: Context, deviceId: Int): AudioRecord? {
+        var r: AudioRecord? = null
+        try {
+            val sr = WhisperEngine.SR
+            val minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            r = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, sr * 2))
+            if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); return null }
+            if (deviceId > 0) inputs(ctx).firstOrNull { it.id == deviceId }?.let { r.setPreferredDevice(it) }
+            r.startRecording()
+            if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) { r.release(); return null }
+            return r
+        } catch (t: Throwable) {
+            try { r?.release() } catch (e: Throwable) {}
+            return null
+        }
+    }
+
+    /** "ext:nom" o "int:nom"; "" si encara no se sap */
+    fun route(r: AudioRecord?): String = try {
+        val d = r?.routedDevice
+        if (d == null) "" else (if (d.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) "int:" else "ext:") + (d.productName?.toString() ?: "")
+    } catch (t: Throwable) { "" }
+}
+
+/** Avisa a l'instant quan s'endolla o es desendolla un micro USB */
+class MicWatch(ctx: Context, private val onChange: (Boolean, String) -> Unit) {
+    private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var first = true
+    private val cb = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+            // en registrar-se, Android envia primer tot el que ja hi ha
+            if (first) { first = false; return }
+            added.firstOrNull { it.isSource && Mic.external(it) }?.let { onChange(true, it.productName?.toString() ?: "") }
+        }
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            removed.firstOrNull { it.isSource && Mic.external(it) }?.let { onChange(false, it.productName?.toString() ?: "") }
+        }
+    }
+    init { try { am.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper())) } catch (t: Throwable) {} }
+    fun close() { try { am.unregisterAudioDeviceCallback(cb) } catch (t: Throwable) {} }
+}
+
+/**
+ * Manté viu el micro USB quan ningú no l'escolta (mode manual, biblioteca, abans de començar):
+ * hi ha tauletes que apaguen l'USB si fa 10 minuts que no es fa servir. L'àudio es llegeix i es llença.
+ */
+class MicKeeper(private val ctx: Context, private val busy: () -> Boolean) {
+    @Volatile private var wanted = false
+    @Volatile private var visible = true
+    private var thread: Thread? = null
+
+    @Synchronized fun set(on: Boolean) { wanted = on; ensure() }
+    @Synchronized fun visible(on: Boolean) { visible = on; ensure() }
+
+    private fun ensure() {
+        if (!wanted || !visible || thread != null) return
+        thread = Thread({ loop() }, "regidor-mic-keeper").apply { isDaemon = true; start() }
+    }
+
+    @Synchronized private fun finish(): Boolean {
+        if (wanted && visible) return false
+        thread = null
+        return true
+    }
+
+    private fun loop() {
+        val buf = ShortArray(1600)
+        while (true) {
+            var rec: AudioRecord? = null
+            try {
+                if (go()) {
+                    val usb = Mic.inputs(ctx).firstOrNull { Mic.external(it) }
+                    if (usb != null) rec = Mic.open(ctx, usb.id)
+                    while (rec != null && go()) if (rec.read(buf, 0, buf.size) < 0) break
+                }
+            } catch (t: Throwable) { /* ho tornem a provar */ }
+            finally { try { rec?.stop() } catch (t: Throwable) {}; try { rec?.release() } catch (t: Throwable) {} }
+            if (finish()) return
+            Thread.sleep(1500)
+        }
+    }
+
+    private fun go() = wanted && visible && !busy() &&
+        ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 }
 
 object AudioInputs {

@@ -773,6 +773,7 @@ export class WhisperEngine {
       } else if (type === 'ready') { this.loading = false; this.onStatus('listening'); }
       else if (type === 'loading') { this.loading = true; this.onStatus('loading', 'Carregant el model de veu… (uns segons)'); }
       else if (type === 'level') { if (this.onLevel) this.onLevel(+text); }
+      else if (/^(route|mute|sound|dead|reopen)$/.test(type)) { if (this.onMic) this.onMic(type, text); }
       else if (type === 'vad') { this.speaking = text === '1'; this.vadAt = Date.now(); }
       else if (type === 'lag') { this.lastLag = +text || 0; this.lagAt = Date.now(); }
       else if (type === 'timing') { const [a, ms] = text.split(':').map(Number); this.timings.push([a, ms]); if (this.timings.length > 30) this.timings.shift(); }

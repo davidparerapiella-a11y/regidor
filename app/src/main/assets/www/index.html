@@ -114,7 +114,7 @@
     <button class="cb-page" id="lc-page">1 / 1</button>
   </header>
   <div class="banner" id="lv-banner" hidden></div>
-  <main class="stage" id="lv-stage"><button class="track" id="lv-track" hidden data-state="search"><span class="tdot"></span><span>Buscant…</span></button></main>
+  <main class="stage" id="lv-stage"><button class="track" id="lv-track" hidden data-state="search"><span class="tdot"></span><span>Buscant…</span></button><button class="mic-pill" id="lv-mic" hidden><span class="tdot"></span><span></span></button></main>
   <button class="show-ui" id="lv-show" hidden aria-label="Mostra els controls"><svg><use href="#i-unfull"/></svg></button>
   <footer class="lv-foot">
     <div id="lv-manual">
@@ -204,7 +204,14 @@
       <span class="cap">Bateria</span>
       <div class="row"><span id="st-bat">Comprovant…</span><button class="btn sm" id="st-bat-req">Treu les restriccions</button></div>
       <div class="row" id="st-bat-oem-row" hidden><span>Xiaomi: a més, tria «Sense restriccions»</span><button class="btn sm" id="st-bat-oem">Obre-ho</button></div>
+      <div class="row" id="st-bat-save-row" hidden><span>⚠ L’estalvi de bateria està activat: pot apagar el micro USB</span><button class="btn sm" id="st-bat-save">Obre-ho</button></div>
       <p class="hint">Perquè el sistema no aturi el micròfon ni l’app durant una funció llarga.</p>
+      <label class="row" id="st-keepmic-row">Mantén despert el micro USB mentre l’app és oberta<input type="checkbox" id="st-keepmic"></label>
+      <p class="hint" id="st-otg" hidden>Alguns Xiaomi apaguen l’USB (OTG) després de 10 minuts sense fer-lo servir. Si hi surt, activa’l abans de començar: Configuració d’Android › Configuració addicional › OTG.</p>
+      <details id="st-log"><summary>Registre del micro</summary>
+        <ul class="mic-log" id="st-log-list"></ul>
+        <div style="display:flex;gap:8px"><button class="btn sm" id="st-log-copy">Copia</button><button class="btn sm" id="st-log-clear">Buida</button></div>
+      </details>
     </div>
     <div data-tab="veu" class="card" id="st-wh-card" hidden>
       <span class="cap">Model de veu (sense connexió)</span>
@@ -248,7 +255,7 @@
       <div style="display:flex;gap:8px"><button class="btn sm" id="st-upd-check">Comprova ara</button><button class="btn sm pri" id="st-upd-go" hidden>Actualitza</button></div>
       <p class="hint">L’app ho comprova sola en obrir-la (mai durant el directe). En actualitzar es conserven els guions i els stickers.</p>
     </div>
-    <p class="hint" style="text-align:center">Regidor v1.29 · les dades es desen només en aquest dispositiu</p>
+    <p class="hint" style="text-align:center">Regidor v1.30 · les dades es desen només en aquest dispositiu</p>
   </div>
 </div></dialog>
 

@@ -332,6 +332,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() { super.onStart(); if (bridge != null) bridge.onVisible(true); }
+
+    @Override
+    protected void onStop() { if (bridge != null) bridge.onVisible(false); super.onStop(); }
+
+    @Override
     protected void onDestroy() {
         bridge.shutdown();
         super.onDestroy();

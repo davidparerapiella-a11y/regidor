@@ -277,6 +277,16 @@ public class NativeBridge implements RecognitionListener {
             android.os.PowerManager pm = (android.os.PowerManager) act.getSystemService(Context.POWER_SERVICE);
             o.put("free", Build.VERSION.SDK_INT < 23 || pm.isIgnoringBatteryOptimizations(act.getPackageName()));
             o.put("brand", Build.MANUFACTURER.toLowerCase());
+            boolean save = pm.isPowerSaveMode();
+            // l'estalvi propi de Xiaomi no sempre es veu amb la crida normal
+            try { save = save || Settings.System.getInt(act.getContentResolver(), "POWER_SAVE_MODE_OPEN", 0) == 1; } catch (Exception e) { /* res */ }
+            o.put("save", save);
+            Intent b = act.registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (b != null) {
+                int lv = b.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1), sc = b.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
+                if (lv >= 0 && sc > 0) o.put("level", Math.round(lv * 100f / sc));
+                o.put("plugged", b.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0);
+            }
             return o.toString();
         } catch (Exception e) { return "{\"free\":true}"; }
     }
@@ -293,6 +303,35 @@ public class NativeBridge implements RecognitionListener {
             }
         });
     }
+
+    /** Pantalla d'Android de l'estalvi de bateria */
+    @JavascriptInterface
+    public void openBatterySaver() {
+        ui.post(() -> {
+            for (String a : new String[] { Settings.ACTION_BATTERY_SAVER_SETTINGS, Intent.ACTION_POWER_USAGE_SUMMARY, Settings.ACTION_SETTINGS }) {
+                try { act.startActivity(new Intent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return; } catch (Exception e) { /* següent */ }
+            }
+        });
+    }
+
+    // ---------------- micro USB ----------------
+    MicWatch micWatch;
+    MicKeeper micKeeper;
+
+    /** keep: mantén viu el micro USB encara que no s'estigui escoltant */
+    @JavascriptInterface
+    public void micGuard(final boolean keep) {
+        ui.post(() -> {
+            if (micWatch == null) micWatch = new MicWatch(act, (in, name) -> {
+                js("window.__regidorUsb && window.__regidorUsb(" + in + "," + JSONObject.quote(name) + ")");
+                return kotlin.Unit.INSTANCE;
+            });
+            if (micKeeper == null) micKeeper = new MicKeeper(act, () -> whisper != null && whisper.isRunning());
+            micKeeper.set(keep);
+        });
+    }
+
+    void onVisible(boolean on) { if (micKeeper != null) micKeeper.visible(on); }
 
     /** Ajust propi del fabricant (Xiaomi/HyperOS: «Estalvi de bateria › Sense restriccions») */
     @JavascriptInterface
@@ -593,6 +632,8 @@ public class NativeBridge implements RecognitionListener {
     void shutdown() {
         listening = false;
         try { if (whisper != null) whisper.stop(); } catch (Exception e) { /* res */ }
+        if (micKeeper != null) micKeeper.set(false);
+        if (micWatch != null) micWatch.close();
         try { if (sr != null) sr.destroy(); } catch (Exception e) { /* res */ }
         mute(false);
         try { if (udp != null) udp.close(); } catch (Exception e) { /* res */ }

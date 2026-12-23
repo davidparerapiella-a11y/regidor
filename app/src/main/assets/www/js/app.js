@@ -4,6 +4,7 @@ import { openDoc, closeDoc, loadFromBytes, renderPage, renderOnce, extractText, 
 import { ocrCanvas } from './ocr.js';
 import { Sheet, CUE_TYPES, TYPE_KEYS, ACTIONS, FX_KINDS, isIntervalAction, isJump, cueLabel, setPaper } from './sheet.js';
 import { Book } from './book.js';
+import { clearMicLog, logMic, micLines } from './mic.js';
 import { buildIndex, readingOrder, buildVocabulary, cueAnchor, lineText, Follower, WebSpeechEngine, VoskEngine, NativeSpeechEngine, WhisperEngine, hasWhisper, whisperStatus, WHISPER_MODEL_URL, AINA_MODEL_URL, hasNativeSpeech, hasModel, hasUserModel, hasBundledModel, importModel, deleteModel } from './auto.js';
 import { SyncHub, qrSvg, QrScanner } from './sync.js';
 import { QLab, QLAB_DEFAULTS, isNative } from './qlab.js';
@@ -40,7 +41,7 @@ const S = {
 
 const PREF_DEFAULTS = {
   deviceName: '', engine: 'google', tolerance: 'mitjana', autoTurn: true, turnEarly: 5, predict: true, autoFallback: false, lostSecs: 12, standbyWords: 12,
-  paper: 'blanc', clockStyle: 'b', voiceModel: 'aina', micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, noiseFilter: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
+  paper: 'blanc', clockStyle: 'b', voiceModel: 'aina', keepMic: true, micId: '', preferOffline: false, volumeKeys: false, vocabLimit: true, noiseFilter: true, visible: TYPE_KEYS.slice(), qlab: structuredClone(QLAB_DEFAULTS),
 };
 
 const hub = new SyncHub();
@@ -1047,6 +1048,7 @@ function enterLive() {
   requestWake();
   broadcastState();
   setVolumeKeys(true);
+  mic.off = ''; checkBattery(); note('live', S.work.title); micUi();
 }
 
 function setVolumeKeys(on) {
@@ -1308,7 +1310,7 @@ function tickClock() {
   const s = Math.floor((Date.now() - S.live.start) / 1000);
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   $('#lv-clock').textContent = (h ? h + ':' + String(m).padStart(2, '0') : String(m).padStart(2, '0')) + ':' + String(x).padStart(2, '0');
-  if (S.live.mode === 'auto') { updateTrack(); watchdog(); checkMic(); clockOnWait(); }
+  if (S.live.mode === 'auto') { updateTrack(); watchdog(); tickMic(); clockOnWait(); }
 }
 
 // Pantalla sempre encesa mentre l'app és oberta (cap bloqueig ni apagada)
@@ -1328,6 +1330,7 @@ setInterval(() => { if (!wakeLock) requestWake(); }, 15000);
 function exitLive() {
   clearTimeout(S.live.silentTimer);
   setVolumeKeys(false);
+  mic.had = false; mic.bad = ''; mic.route = ''; mic.mute = false; mic.okUntil = 0; $('#lv-mic').hidden = true;
   setMode('manual', true);
   setHidden(false);
   clearInterval(clockTimer);
@@ -1466,7 +1469,8 @@ function startEngine() {
       return;
     }
     engine = new WhisperEngine(onWords, onStatus, levelDot);
-    S.live.micId = nativeMicId(true);   // (el model, el triat; si no està descarregat, l'altre)
+    engine.onMic = onMicEvent; mic.mute = false;
+    S.live.micId = nativeMicId();   // (el model, el triat; si no està descarregat, l'altre)
     engine.start(S.live.micId, !!S.prefs.denoise, S.prefs.autoGain !== false, S.prefs.voiceModel);
   } else if (S.prefs.engine === 'vosk') {
     hasModel().then((ok) => {
@@ -1487,27 +1491,88 @@ function startEngine() {
 // Android dona un número nou a la línia USB cada cop que s'endolla: la busquem pel nom
 const micBase = (n) => String(n || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
 function nativeInputs() { try { return JSON.parse(window.RegidorNative.audioInputs()) || []; } catch (e) { return []; } }
-function nativeMicId(warn) {
+function nativeMicId() {
   const want = S.prefs.nativeMic, name = S.prefs.nativeMicName;
-  if (!want) return '';
   const list = nativeInputs();
+  // sense cap de triat: si en aquesta funció ja hem sentit per un USB, hi tornem quan reapareix
+  if (!want) { const u = mic.had && list.find((x) => /^USB/.test(x.name)); return u ? String(u.id) : ''; }
   const byId = list.find((d) => String(d.id) === String(want) && (!name || micBase(d.name) === name));
   const d = byId || (name && list.find((x) => micBase(x.name) === name));
-  if (d) {
-    if (String(d.id) !== String(want) || !name) { S.prefs.nativeMic = String(d.id); S.prefs.nativeMicName = micBase(d.name); savePrefs(); }
-    return String(d.id);
-  }
-  if (warn) toast(`⚠ «${name || 'L’entrada triada'}» no està connectada: escolto amb el micròfon del dispositiu.`, 6000, true);
-  return '';
+  if (!d) return '';
+  if (String(d.id) !== String(want) || !name) { S.prefs.nativeMic = String(d.id); S.prefs.nativeMicName = micBase(d.name); savePrefs(); }
+  return String(d.id);
 }
-// durant la funció: si la línia es desendolla o torna, canviem d'entrada sols
-let micTick = 0;
+// ---- vigilància del micro ----
+const mic = { had: false, route: '', mute: false, off: '', bad: '', okUntil: 0, bat: null, tick: 0 };
+const note = (k, x) => logMic(k, x, mic.bat);
+function micGuard() { try { window.RegidorNative.micGuard(!!(S.prefs.keepMic && useWhisper())); } catch (e) { /* versió nativa antiga */ } }
+// si la línia es desendolla o torna, canviem d'entrada sols
 function checkMic() {
-  if (!S.prefs.nativeMic || !engine || !(engine instanceof WhisperEngine) || ++micTick % 5) return;
-  const id = nativeMicId(false);
-  if (id === S.live.micId) return;
-  try { engine.stop(); } catch (e) { /* res */ }
-  engine = null; startEngine();
+  if (S.live.mode !== 'auto' || !engine || !(engine instanceof WhisperEngine)) return;
+  if (nativeMicId() !== S.live.micId) { try { engine.stop(); } catch (e) { /* res */ } engine = null; startEngine(); }
+  micUi();
+}
+// Android avisa a l'instant (i, per si de cas, ho mirem cada 5 segons)
+window.__regidorUsb = (on, name) => {
+  checkBattery();
+  note(on ? 'in' : 'out', name);
+  clearTimeout(mic.timer);
+  mic.timer = setTimeout(checkMic, on ? 400 : 50);   // en endollar-lo, Android necessita un moment per tenir-lo a punt
+  if ($('#dlg-settings').open) setTimeout(refreshMics, 500);
+  micUi();
+};
+function onMicEvent(type, text) {
+  if (type === 'route') {
+    const ext = text.startsWith('ext:');
+    if (ext) mic.had = true;
+    if (mic.route !== text) note(ext ? 'ext' : 'int', text.slice(4));
+    mic.route = text;
+  } else {
+    if (type === 'mute' || type === 'sound') mic.mute = type === 'mute';
+    note(type);
+  }
+  micUi();
+}
+function checkBattery() {
+  const b = window.RegidorNative && window.RegidorNative.batteryStatus ? batteryStatus() : null, a = mic.bat;
+  if (!b || b.save === undefined) return;
+  mic.bat = b;
+  if (a && a.save !== b.save) note('save' + (b.save ? 1 : 0));
+  if (a && a.plugged !== b.plugged) note('plug' + (b.plugged ? 1 : 0));
+}
+// avís petit al directe: només quan hi ha un problema de micro o, abans de començar, l'estalvi de bateria
+function micUi() {
+  const b = $('#lv-mic');
+  let key = '', txt = '';
+  if (S.view === 'live' && S.live.mode === 'auto' && useWhisper()) {
+    const want = S.prefs.nativeMic || mic.had, ph = showClock().ph;
+    const name = (S.prefs.nativeMicName || 'Micro USB').replace(/^USB /, 'Micro USB ');
+    if (want && !nativeMicId()) { key = 'out'; txt = `${name} desconnectat · escolto amb la tauleta`; }
+    else if (mic.mute && ph !== 'int') { key = 'mute'; txt = 'El micro està connectat però no hi arriba so'; }
+    else if (mic.bat && mic.bat.save && ph === 'pre') { key = 'save'; txt = 'Estalvi de bateria activat · toca per treure’l'; }
+  }
+  if (key !== mic.off) mic.off = '';   // tocat per amagar-lo: fins que canviï de motiu
+  if (mic.bad && mic.bad !== 'save' && !key) mic.okUntil = Date.now() + 4000;
+  mic.bad = key;
+  const good = !key && Date.now() < mic.okUntil && S.view === 'live';
+  if (good) { txt = 'Micro recuperat'; clearTimeout(mic.okT); mic.okT = setTimeout(micUi, 4100); }
+  b.hidden = !(good || (key && mic.off !== key));
+  b.dataset.state = good ? 'ok' : key;
+  b.lastElementChild.textContent = txt;
+}
+function onMicPill() {
+  if (mic.bad === 'save') { try { window.RegidorNative.openBatterySaver(); } catch (e) { /* res */ } }
+  else { mic.off = mic.bad; micUi(); }
+}
+function tickMic() {
+  if (++mic.tick % 5) return;
+  if (mic.tick % 30 === 0 || mic.bad === 'save') checkBattery();
+  checkMic();
+}
+function micLogUi() {
+  const L = micLines();
+  $('#st-log-list').replaceChildren(...(L.length ? L.slice(0, 60).map((x) => el('li', {}, x)) : [el('li', {}, 'Encara no hi ha res apuntat.')]));
+  $('#st-log-copy').disabled = $('#st-log-clear').disabled = !L.length;
 }
 
 // Si el micròfon o el reconeixedor es queden penjats, els tornem a engegar sense sortir de l'automàtic
@@ -1519,6 +1584,7 @@ function watchdog() {
     S.live.lastRestart = now;
     try { engine.stop(); } catch (e) { /* res */ }
     engine = null;
+    note('stall');
     setListen('loading', 'Reiniciant el micròfon…');
     startEngine();
   }
@@ -2264,7 +2330,7 @@ async function refreshMics() {
   if (useWhisper()) {
     const list = nativeInputs();
     sel.replaceChildren(el('option', { value: '' }, 'Micròfon del dispositiu (per defecte)'), ...list.filter((d) => !d.builtin).map((d) => el('option', { value: String(d.id) }, d.name)));
-    const id = nativeMicId(false);
+    const id = nativeMicId();
     // triada però ara desendollada: que es vegi, i que no es perdi l'elecció
     if (!id && S.prefs.nativeMic) sel.append(el('option', { value: S.prefs.nativeMic }, `${S.prefs.nativeMicName || 'Entrada triada'} (no connectada)`));
     sel.value = id || S.prefs.nativeMic || '';
@@ -2325,7 +2391,7 @@ async function speechTest() {
     const st = whisperStatus();
     if (!st || !st.ready) { out.textContent = '⚠ Falta descarregar el model de veu (aquí sota).'; btn.textContent = 'Prova el reconeixement'; return; }
     testEngine = new WhisperEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
-    testEngine.start(nativeMicId(false), !!S.prefs.denoise, S.prefs.autoGain !== false, S.prefs.voiceModel);
+    testEngine.start(nativeMicId(), !!S.prefs.denoise, S.prefs.autoGain !== false, S.prefs.voiceModel);
   } else if (S.prefs.engine === 'vosk') {
     if (!(await hasModel())) { out.textContent = '⚠ Falta el model de català de Vosk.'; btn.textContent = 'Prova el reconeixement'; return; }
     testEngine = new VoskEngine(onWords, onStatus, (v) => { $('#st-meter').style.width = Math.round(v * 100) + '%'; });
@@ -2347,7 +2413,10 @@ function batteryUi() {
   if (!st) return;
   $('#st-bat').textContent = st.free ? '✓ Sense restriccions d’Android' : '⚠ Android pot aturar l’app per estalviar bateria';
   $('#st-bat-req').hidden = !!st.free;
-  $('#st-bat-oem-row').hidden = !isXiaomi(st.brand);
+  $('#st-bat-oem-row').hidden = $('#st-otg').hidden = !isXiaomi(st.brand);
+  $('#st-bat-save-row').hidden = !st.save;
+  $('#st-keepmic').checked = !!S.prefs.keepMic; $('#st-keepmic-row').hidden = !(useWhisper() && window.RegidorNative.micGuard);
+  micLogUi();
 }
 
 // només les opcions que valen per al motor triat
@@ -2428,9 +2497,17 @@ function bindSettingsUi() {
   $('#set-tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) setTab(b.dataset.t); };
   const P = S.prefs;
   $('#st-name').oninput = (e) => { S.prefs.deviceName = e.target.value.trim(); hub.name = S.prefs.deviceName || hub.name; savePrefs(); };
-  $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); refreshMics(); whisperUi(); engineRows(); };
+  $('#st-engine').onchange = (e) => { S.prefs.engine = e.target.value; savePrefs(); refreshMics(); whisperUi(); engineRows(); micGuard(); };
   $('#st-sync-open').onclick = () => { $('#dlg-settings').close(); openSync(); };
   $('#st-bat-req').onclick = () => { window.RegidorNative.requestBatteryFree(); setTimeout(batteryUi, 1500); };
+  $('#st-bat-save').onclick = () => { try { window.RegidorNative.openBatterySaver(); } catch (e) { /* res */ } };
+  $('#st-keepmic').onchange = (e) => { S.prefs.keepMic = e.target.checked; savePrefs(); micGuard(); };
+  $('#lv-mic').onclick = onMicPill;
+  $('#st-log').ontoggle = micLogUi;
+  $('#st-log-copy').onclick = async () => { try { await navigator.clipboard.writeText(micLines().join('\n')); toast('Registre copiat'); } catch (e) { toast('No s’ha pogut copiar'); } };
+  $('#st-log-clear').onclick = () => { clearMicLog(); micLogUi(); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkBattery(); micUi(); if ($('#dlg-settings').open) batteryUi(); } });
+  micGuard();
   $('#st-bat-oem').onclick = () => window.RegidorNative.openOemBattery();
   $('#st-wh-dl').onclick = () => downloadAina();
   $('#st-wh-del').onclick = () => { if (confirm('Esborrar el model de veu AINA? (es pot tornar a descarregar)')) window.RegidorNative.whisperDelete('aina'); };
